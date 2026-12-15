@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bolta.bot.commands import forget as forget_commands
 from bolta.bot.sender import send_asset
 from bolta.db.base import Database
 from bolta.db.models import User
@@ -57,6 +58,14 @@ def lang_kb(then: str = "") -> InlineKeyboardMarkup:
 
 LANG_PROMPT = "🌐 Tilni tanlang / Выберите язык:"
 
+# Гость видит только это: что за бот и что заявка ждёт решения супер-админа
+WELCOME = ("👋 <b>Bolta</b> — бот для постановки и контроля задач в команде.\n\n"
+           "Руководитель ставит задачу текстом или голосом, исполнитель принимает её, выбирает срок и отчитывается, "
+           "а бот напоминает о сроках.\n\n"
+           "⏳ Ваша заявка на доступ отправлена супер-админу. Когда он её подтвердит, придёт уведомление и откроется меню.\n"
+           "Ваш Telegram ID: <code>{0}</code>")
+NOT_ACTIVE = "⏳ Доступ ещё не подтверждён. Когда супер-админ одобрит заявку, придёт уведомление. Если вы ещё не отправляли заявку — нажмите /start."
+
 
 @router.message(CommandStart())
 async def start(message: Message, command: CommandObject, db: Database, state: FSMContext) -> None:
@@ -94,9 +103,7 @@ async def start_flow(message: Message, db: Database, tg_user, payload: str, crea
             created = True
         if created:
             await U.notify_access_request(s, user)
-    await message.answer(
-        _("👋 Это Bolta — бот для постановки и контроля задач.\n\nВаш запрос на доступ отправлен администратору. Как только он подтвердит, вы получите уведомление.\nВаш Telegram ID: <code>{0}</code>", tg_user.id)
-    )
+    await send_asset(message.bot, message.chat.id, "photo", "welcome.png", caption=_(WELCOME, tg_user.id))
 
 
 @router.message(Command("lang"))
@@ -112,6 +119,7 @@ async def on_lang(cb: CallbackQuery, callback_data: LangCb, db: Database, state:
         user, created = await U.register(s, cb.from_user)
         user.lang = lang
     set_lang(lang)
+    forget_commands(cb.from_user.id)
     await cb.answer()
     try:
         await cb.message.edit_text(_("✅ Язык: {0}", LANG_NAMES[lang]))
@@ -133,7 +141,7 @@ async def on_lang(cb: CallbackQuery, callback_data: LangCb, db: Database, state:
 @router.message(F.text.in_(variants(K.BTN_HELP)))
 async def help_(message: Message, me: User | None, db: Database) -> None:
     if not P.is_active(me):
-        await message.answer(_("Нажмите /start, чтобы запросить доступ."))
+        await message.answer(_(NOT_ACTIVE))
         return
     async with db.session() as s:
         notice = _(AI_NOTICE) if await ai_on(s) else ""
@@ -148,9 +156,12 @@ MEMO_CAPTION = "📘 <b>Памятка сотрудника</b> — как ра�
 @router.message(F.text.in_(variants(K.BTN_MEMO)))
 async def memo(message: Message, me: User | None) -> None:
     """Памятка на языке пользователя: картинка для чтения в Telegram и PDF для печати."""
+    if not P.is_active(me):
+        await message.answer(_(NOT_ACTIVE))
+        return
     name = f"memo/Bolta-pamyatka-{get_lang()}"
-    kb = K.menu_for(me) if P.is_active(me) else None
-    await send_asset(message.bot, message.chat.id, "photo", f"{name}.png", caption=_(MEMO_CAPTION), reply_markup=kb)
+    await send_asset(message.bot, message.chat.id, "photo", f"{name}.png", caption=_(MEMO_CAPTION),
+                     reply_markup=K.menu_for(me))
     await send_asset(message.bot, message.chat.id, "document", f"{name}.pdf")
 
 
@@ -158,7 +169,7 @@ async def memo(message: Message, me: User | None) -> None:
 async def menu(message: Message, me: User | None, state: FSMContext) -> None:
     await state.clear()
     if not P.is_active(me):
-        await message.answer(_("Нажмите /start, чтобы запросить доступ."))
+        await message.answer(_(NOT_ACTIVE))
         return
     await message.answer(_("Меню"), reply_markup=K.menu_for(me))
 

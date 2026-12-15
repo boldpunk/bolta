@@ -681,4 +681,12 @@ UZ: dict[str, str] = {
     "Предельный срок: {0}": "Qat'iy muddat: {0}",
     "📎 вложений: {0}": "📎 ilovalar: {0}",
     "💬 комментариев: {0}": "💬 izohlar: {0}",
+    '<b>👥 Сотрудники</b> — активных: {0}': '<b>👥 Xodimlar</b> — faollar: {0}',
+    'Новый человек нажимает /start в боте — вам придёт заявка: подтвердите её и выберите роль. Или отправьте одноразовое приглашение.': 'Yangi odam botda /start ni bosadi — sizga ariza keladi: uni tasdiqlang va rolni tanlang. Yoki bir martalik taklifnoma yuboring.',
+    'Новых людей подключает супер-админ.': 'Yangi odamlarni super-admin ulaydi.',
+    'Подтверждать доступ и выбирать роль может только супер-админ.': 'Kirishni tasdiqlash va rolni tanlash faqat super-adminga ruxsat etilgan.',
+    'Приглашения создаёт только супер-админ.': 'Taklifnomalarni faqat super-admin yaratadi.',
+    '⏳ Доступ ещё не подтверждён супер-админом. Нажмите /start, если ещё не отправляли заявку.': "⏳ Kirish hali super-admin tomonidan tasdiqlanmagan. Agar ariza yubormagan bo'lsangiz, /start ni bosing.",
+    '👋 <b>Bolta</b> — бот для постановки и контроля задач в команде.\n\nРуководитель ставит задачу текстом или голосом, исполнитель принимает её, выбирает срок и отчитывается, а бот напоминает о сроках.\n\n⏳ Ваша заявка на доступ отправлена супер-админу. Когда он её подтвердит, придёт уведомление и откроется меню.\nВаш Telegram ID: <code>{0}</code>': "👋 <b>Bolta</b> — jamoada vazifalarni qo'yish va nazorat qilish uchun bot.\n\nRahbar vazifani matn yoki ovoz bilan beradi, ijrochi uni qabul qilib, muddat tanlaydi va hisobot beradi, bot esa muddatlarni eslatib turadi.\n\n⏳ Kirish uchun arizangiz super-adminga yuborildi. U tasdiqlagach, xabar keladi va menyu ochiladi.\nTelegram ID raqamingiz: <code>{0}</code>",
+    '⏳ Доступ ещё не подтверждён. Когда супер-админ одобрит заявку, придёт уведомление. Если вы ещё не отправляли заявку — нажмите /start.': "⏳ Kirish hali tasdiqlanmagan. Super-admin arizani ma'qullagach, xabar keladi. Agar ariza yubormagan bo'lsangiz — /start ni bosing.",
 }

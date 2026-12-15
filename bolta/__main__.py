@@ -8,14 +8,14 @@ import signal
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand
 
 from bolta.bot.base import AccessMiddleware
+from bolta.bot.commands import set_default_commands
 from bolta.bot.handlers import common, deadline, drafts, flow, settings, stats, tasks, users
 from bolta.bot.middlewares import DbMiddleware, DedupMiddleware, SqlStorage, UserLockMiddleware
 from bolta.config import get_config
 from bolta.db.base import Database
-from bolta.i18n import LANGS, _, use_lang
+from bolta.i18n import _
 from bolta.scheduler import outbox_loop, scheduler_loop
 
 log = logging.getLogger("bolta")
@@ -49,17 +49,7 @@ async def main() -> None:
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher(db)
     try:
-        for lang in LANGS:
-            with use_lang(lang):
-                await bot.set_my_commands([
-                    BotCommand(command="start", description=_("Начать / запросить доступ")),
-                    BotCommand(command="menu", description=_("Главное меню")),
-                    BotCommand(command="new", description=_("Создать задачу")),
-                    BotCommand(command="cancel", description=_("Отменить текущее действие")),
-                    BotCommand(command="lang", description=_("Язык / Til")),
-                    BotCommand(command="memo", description=_("Памятка сотрудника")),
-                    BotCommand(command="help", description=_("Помощь")),
-                ], language_code=None if lang == "ru" else lang)
+        await set_default_commands(bot)
     except Exception as e:  # noqa: BLE001 — меню команд не критично, polling сам переподключается
         log.warning("set_my_commands failed: %s", e)
 

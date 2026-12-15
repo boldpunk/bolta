@@ -47,13 +47,17 @@ async def users_overview(db: Database, me: User) -> tuple[str, object]:
     for u in active:
         icon = {"owner": "👑", "admin": "🧑‍💼"}.get(u.role, "👤")
         b.button(text=f"{icon} {u.name}" + (f" · {u.position}" if u.position else ""), callback_data=UserCb(a="card", id=u.id))
-    if pending:
+    owner = P.is_owner(me)
+    if pending and owner:
         b.button(text=_("⏳ Ожидают подтверждения ({0})", len(pending)), callback_data=UserCb(a="pending", id=0))
     if inactive:
         b.button(text=_("🗄 Заблокированные и архив ({0})", len(inactive)), callback_data=UserCb(a="inactive", id=0))
-    b.button(text=_("🔗 Создать приглашение"), callback_data=UserCb(a="invite", id=0))
+    if owner:
+        b.button(text=_("🔗 Создать приглашение"), callback_data=UserCb(a="invite", id=0))
     b.adjust(1)
-    text = (_("<b>👥 Сотрудники</b> — активных: {0}\nНовый сотрудник может нажать /start в боте — вам придёт запрос, или отправьте ему одноразовое приглашение.", len(active)))
+    text = _("<b>👥 Сотрудники</b> — активных: {0}", len(active)) + "\n" + (
+        _("Новый человек нажимает /start в боте — вам придёт заявка: подтвердите её и выберите роль. Или отправьте одноразовое приглашение.")
+        if owner else _("Новых людей подключает супер-админ."))
     return text, b.as_markup()
 
 
@@ -138,6 +142,8 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
         await cb.answer()
         await ask_input(cb.message, state, "user_edit", prompt, K.cancel_kb(), uid=uid, field=a)
         return
+    if a in OWNER_ONLY:
+        P.require(P.is_owner(me), _("Подтверждать доступ и выбирать роль может только супер-админ."))
     _require_manager(me)
     if a in ("pending", "inactive"):
         statuses = [UserStatus.PENDING] if a == "pending" else [UserStatus.BLOCKED, UserStatus.ARCHIVED]
@@ -277,6 +283,9 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
     await cb.answer()
 
 
+OWNER_ONLY = {"pending", "activate", "act_keep", "act_skip", "act_role", "decline", "invite", "invite_go"}
+
+
 async def _act_step(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
     """Пошаговая активация: имя → должность → отдел → роль."""
     step = data.get("purpose")
@@ -294,18 +303,15 @@ async def _act_step(message: Message, state: FSMContext, db: Database, me: User,
         await message.answer(_("🏢 Отдел (необязательно):"), reply_markup=skip)
     elif step == "act_dept":
         data.update(department=text.strip())
-        if P.is_owner(me):
-            data["purpose"] = "act_role"
-            await state.set_data(data)
-            b = InlineKeyboardBuilder()
-            b.button(text=_("👤 Сотрудник — выполняет задачи"), callback_data=UserCb(a="act_role", id=0, x="employee"))
-            b.button(text=_("🧑‍💼 Менеджер — ставит задачи сотрудникам"), callback_data=UserCb(a="act_role", id=0, x="admin"))
-            b.button(text=_("👑 Супер-админ — все права и аналитика"), callback_data=UserCb(a="act_role", id=0, x="owner"))
-            b.adjust(1)
-            await message.answer(_("Роль в системе:"), reply_markup=b.as_markup())
-        else:
-            data["role"] = "employee"
-            await _finish_activation(message, state, db, me, data)
+        # подтверждает только супер-админ — он и выбирает роль
+        data["purpose"] = "act_role"
+        await state.set_data(data)
+        b = InlineKeyboardBuilder()
+        b.button(text=_("👤 Сотрудник — выполняет задачи"), callback_data=UserCb(a="act_role", id=0, x="employee"))
+        b.button(text=_("🧑‍💼 Менеджер — ставит задачи сотрудникам"), callback_data=UserCb(a="act_role", id=0, x="admin"))
+        b.button(text=_("👑 Супер-админ — все права и аналитика"), callback_data=UserCb(a="act_role", id=0, x="owner"))
+        b.adjust(1)
+        await message.answer(_("Роль в системе:"), reply_markup=b.as_markup())
 
 
 async def _finish_activation(message: Message, state: FSMContext, db: Database, me: User, data: dict) -> None:

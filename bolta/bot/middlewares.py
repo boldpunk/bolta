@@ -82,6 +82,10 @@ class DbMiddleware(BaseMiddleware):
                 if user is not None:
                     await sync_profile(user, tg)  # смена username не влияет на привязку
         data["me"] = user
+        bot = data.get("bot")
+        if bot is not None and user is not None:
+            from bolta.bot.commands import sync_user_commands
+            await sync_user_commands(bot, user)
         # язык ответа: выбранный пользователем, иначе — по языку Telegram
         token = set_lang(user.lang if user is not None and user.lang else guess_lang(getattr(tg, "language_code", None)))
         try:

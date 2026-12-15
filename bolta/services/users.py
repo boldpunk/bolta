@@ -66,7 +66,8 @@ async def owners(session: AsyncSession) -> list[User]:
 
 
 async def notify_access_request(session: AsyncSession, user: User) -> None:
-    for m in await user_managers(session):
+    """Заявки на доступ видят и решают только супер-админы."""
+    for m in await owners(session):
         with use_lang(m):
             text = (
                 _("🆕 <b>Запрос на доступ к Bolta</b>\n{0}", h(user.tg_name) or _('Без имени'))
@@ -78,9 +79,7 @@ async def notify_access_request(session: AsyncSession, user: User) -> None:
 
 async def activate(session: AsyncSession, actor: User, user: User, display_name: str,
                    position: str | None, department: str | None, role: str = Role.EMPLOYEE) -> None:
-    P.require(P.has_perm(actor, Perm.MANAGE_USERS))
-    if role != Role.EMPLOYEE:
-        P.require(P.is_owner(actor), _("Назначать менеджеров и супер-админов может только супер-админ."))
+    P.require(P.is_owner(actor), _("Подтверждать доступ и выбирать роль может только супер-админ."))
     user.display_name = display_name.strip()[:128]
     user.position = (position or "").strip()[:128] or None
     user.department = (department or "").strip()[:128] or None
@@ -97,7 +96,7 @@ async def activate(session: AsyncSession, actor: User, user: User, display_name:
 
 
 async def decline(session: AsyncSession, actor: User, user: User) -> None:
-    P.require(P.has_perm(actor, Perm.MANAGE_USERS))
+    P.require(P.is_owner(actor), _("Подтверждать доступ и выбирать роль может только супер-админ."))
     if user.status != UserStatus.PENDING:
         return
     with use_lang(user):
@@ -139,7 +138,7 @@ async def toggle_perm(session: AsyncSession, actor: User, user: User, perm: Perm
 
 
 async def create_invite(session: AsyncSession, actor: User, display_name: str | None) -> Invite:
-    P.require(P.has_perm(actor, Perm.MANAGE_USERS))
+    P.require(P.is_owner(actor), _("Приглашения создаёт только супер-админ."))
     inv = Invite(
         token=secrets.token_urlsafe(16),
         created_by_id=actor.id,

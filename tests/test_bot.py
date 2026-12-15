@@ -60,8 +60,9 @@ class MockSession(BaseSession):
         yield b""
 
     def texts(self, chat_id=None):
-        return [c.text for c in self.calls
-                if type(c).__name__ in ("SendMessage", "EditMessageText") and (chat_id is None or c.chat_id == chat_id)]
+        return [c.text if hasattr(c, "text") else c.caption for c in self.calls
+                if type(c).__name__ in ("SendMessage", "EditMessageText", "SendPhoto")
+                and (chat_id is None or c.chat_id == chat_id)]
 
 
 class Harness:
@@ -128,7 +129,7 @@ async def test_end_to_end(h: Harness):
     # регистрация сотрудника
     await h.send(sabina, "/start")
     await h.press(sabina, LangCb(lang="ru", then="start"))
-    assert "отправлен администратору" in h.last_text(5000)
+    assert "отправлена супер-админу" in h.last_text(5000)
     await h.flush_outbox()
     assert "Запрос на доступ" in h.last_text(1000)
     async with h.db.session() as s:
@@ -136,7 +137,7 @@ async def test_end_to_end(h: Harness):
         assert sab.status == UserStatus.PENDING
     # неактивированный не видит задач
     await h.send(sabina, "📌 Мои задачи")
-    assert "не активирован" in h.last_text(5000)
+    assert "не подтверждён" in h.last_text(5000)
 
     await h.press(owner, UserCb(a="activate", id=sab.id))
     await h.send(owner, "Сабина — замеры")
@@ -291,7 +292,7 @@ async def test_uzbek_interface(h: Harness):
     bobur = h.user(7000, "Bobur", "bobur")
     await h.send(bobur, "/start")
     await h.press(bobur, LangCb(lang="uz", then="start"))
-    assert "Kirish so'rovingiz administratorga yuborildi" in h.last_text(7000)
+    assert "arizangiz super-adminga yuborildi" in h.last_text(7000)
     await h.flush_outbox()
     assert "Запрос на доступ" in h.last_text(1000)  # руководителю — на его языке
     bob_id = await _uid(h, 7000)
@@ -545,3 +546,68 @@ async def test_memo_button(h: Harness):
     await h.send(owner, "📘 Eslatma")
     photo = [c for c in h.session.calls if type(c).__name__ == "SendPhoto"][0]
     assert photo.photo.path.name == "Bolta-pamyatka-uz.png" and "Xodim uchun eslatma" in photo.caption
+
+
+async def test_guest_sees_only_welcome_and_only_owner_approves(h: Harness):
+    """Гость видит только приветствие с картинкой; заявку получает и решает супер-админ, не менеджер."""
+    from bolta.bot import commands as C
+    from bolta.domain.statuses import Role
+
+    C._synced.clear()
+    owner, boss, guest = h.user(1000, "Шеф"), h.user(6000, "Менеджер"), h.user(8000, "Гость", "guest")
+    await h.send(owner, "/start")
+    await h.press(owner, LangCb(lang="ru", then="start"))
+    await h.send(boss, "/start")
+    await h.press(boss, LangCb(lang="ru", then="start"))
+    boss_id = await _uid(h, 6000)
+    await h.press(owner, UserCb(a="activate", id=boss_id))
+    await h.send(owner, "Менеджер Олег")
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_role", id=0, x="admin"))
+    async with h.db.session() as s:
+        assert (await s.get(User, boss_id)).role == Role.ADMIN
+    await h.flush_outbox()
+    h.session.calls.clear()
+
+    # гость: картинка + текст о боте, больше ничего
+    await h.send(guest, "/start")
+    await h.press(guest, LangCb(lang="ru", then="start"))
+    photo = [c for c in h.session.calls if type(c).__name__ == "SendPhoto" and c.chat_id == 8000][-1]
+    assert photo.photo.path.name == "welcome.png" and "Bolta" in photo.caption and "супер-админу" in photo.caption
+    for cmd in ("/memo", "/menu", "/help", "📌 Мои задачи", "📘 Памятка", "/new"):
+        await h.send(guest, cmd)
+        assert "не подтверждён" in h.last_text(8000), cmd
+    assert not [c for c in h.session.calls if type(c).__name__ == "SendDocument"]
+
+    # заявка — только супер-админу
+    await h.flush_outbox()
+    assert "Запрос на доступ" in h.last_text(1000)
+    assert not any("Запрос на доступ" in t for t in h.session.texts(6000))
+
+    # менеджер не может одобрить, не видит очередь и не создаёт приглашения
+    guest_id = await _uid(h, 8000)
+    for a in ("activate", "pending", "invite", "decline"):
+        await h.press(boss, UserCb(a=a, id=guest_id))
+        assert "только супер-админ" in h.alerts()[-1], a
+    async with h.db.session() as s:
+        assert (await s.get(User, guest_id)).status == UserStatus.PENDING
+
+    # супер-админ одобряет и выбирает роль; после этого у пользователя полный список команд
+    await h.press(owner, UserCb(a="activate", id=guest_id))
+    await h.send(owner, "Гость — склад")
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_role", id=0, x="employee"))
+    await h.flush_outbox()
+    assert "Доступ открыт" in h.last_text(8000)
+    h.session.calls.clear()
+    await h.send(guest, "/menu")
+    cmds = [c for c in h.session.calls if type(c).__name__ == "SetMyCommands"]
+    assert cmds and cmds[-1].scope.chat_id == 8000 and any(b.command == "memo" for b in cmds[-1].commands)
+
+
+async def test_default_commands_are_guest_only():
+    from bolta.bot.commands import guest_commands
+
+    assert [c.command for c in guest_commands()] == ["start", "lang"]

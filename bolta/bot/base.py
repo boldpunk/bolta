@@ -140,7 +140,7 @@ class AccessMiddleware(BaseMiddleware):
     async def __call__(self, handler, event: TelegramObject, data: dict[str, Any]) -> Any:
         me: User | None = data.get("me")
         if not P.is_active(me):
-            await _reply(event, _("Доступ не активирован. Нажмите /start, чтобы отправить запрос администратору."))
+            await _reply(event, _("⏳ Доступ ещё не подтверждён супер-админом. Нажмите /start, если ещё не отправляли заявку."))
             return None
         try:
             return await handler(event, data)
