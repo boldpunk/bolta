@@ -543,6 +543,9 @@ async def _last_submission(session: AsyncSession, task_id: int) -> Submission | 
     )
 
 
+DONE_STICKER = {"kind": "sticker", "asset": "done_sticker.webp"}
+
+
 async def approve_work(session: AsyncSession, actor: User, task_id: int) -> Task:
     task = await get_task(session, task_id)
     P.require(P.can_review_task(actor, task, await get_setting(session, "review_policy")),
@@ -561,6 +564,7 @@ async def approve_work(session: AsyncSession, actor: User, task_id: int) -> Task
     log_event(session, "work_accepted", task=task, actor=actor, version=sub.version if sub else None)
     for u in await members(session, task):
         await notify_card(session, task, u, f"🎉 Работа принята ({h(actor.name)}). Задача выполнена.")
+        enqueue(session, u, "", media=[DONE_STICKER])  # после карточки — по порядку очереди
     return task
 
 

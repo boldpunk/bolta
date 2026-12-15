@@ -1,12 +1,29 @@
 """Отправка медиа: альбомы фото/видео пачками до 10, остальное — по одному."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from aiogram import Bot
-from aiogram.types import InputMediaDocument, InputMediaPhoto, InputMediaVideo
+from aiogram.types import FSInputFile, InputMediaDocument, InputMediaPhoto, InputMediaVideo
 
 CAPTION_LIMIT = 1000
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+# file_id загруженных стикеров из assets: после первой отправки файл не загружается повторно
+_asset_ids: dict[str, str] = {}
+
+
+async def _send_sticker(bot: Bot, chat_id: int, i: dict[str, Any]) -> None:
+    if i.get("file_id"):
+        await bot.send_sticker(chat_id, i["file_id"])
+        return
+    name = i["asset"]
+    if name in _asset_ids:
+        await bot.send_sticker(chat_id, _asset_ids[name])
+        return
+    msg = await bot.send_sticker(chat_id, FSInputFile(ASSETS / name))
+    if msg.sticker:
+        _asset_ids[name] = msg.sticker.file_id
 
 
 def _cap(c: str | None) -> str | None:
@@ -41,6 +58,9 @@ async def send_media(bot: Bot, chat_id: int, items: list[dict[str, Any]]) -> Non
 
 
 async def _single(bot: Bot, chat_id: int, i: dict[str, Any]) -> None:
+    if i["kind"] == "sticker":
+        await _send_sticker(bot, chat_id, i)
+        return
     kind, fid, cap = i["kind"], i["file_id"], _cap(i.get("caption"))
     if kind == "photo":
         await bot.send_photo(chat_id, fid, caption=cap)

@@ -58,8 +58,9 @@ async def deliver_pending(db: Database, bot: Bot, limit: int = 30) -> int:
                     await send_media(bot, n.chat_id, n.media)
                     n.media = None  # не дублировать медиа при повторной попытке текста
                     await s.commit()
-                await bot.send_message(n.chat_id, n.text, reply_markup=load_markup(n.markup),
-                                       disable_web_page_preview=True)
+                if n.text:  # пустой текст — уведомление только с медиа (например, стикер)
+                    await bot.send_message(n.chat_id, n.text, reply_markup=load_markup(n.markup),
+                                           disable_web_page_preview=True)
                 n.status = "sent"
                 n.sent_at = utcnow()
                 sent += 1

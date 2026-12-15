@@ -1,6 +1,7 @@
 """Карточки и списки задач, действия сотрудника и проверяющего."""
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -27,6 +28,7 @@ from bolta.ui import keyboards as K
 from bolta.ui.callbacks import ListCb, TaskCb
 from bolta.ui.render import h, history_text, task_card, task_line
 
+log = logging.getLogger(__name__)
 router = Router(name="tasks")
 
 MENU_SCOPES = {
@@ -328,8 +330,14 @@ async def approve(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: Us
     async with db.session() as s:
         task = await T.approve_work(s, me, callback_data.id)
         code, title = task_code(task.id), task.title
+        got_sticker = me.id in {u.id for u in await T.members(s, task)}  # участникам стикер придёт из очереди
     await cb.answer("Работа принята")
     await cb.message.answer(f"✅ <b>{code} · {h(title)}</b> — работа принята, задача выполнена.")
+    if not got_sticker:
+        try:
+            await send_media(cb.bot, cb.message.chat.id, [T.DONE_STICKER])
+        except Exception:  # noqa: BLE001 — стикер не важнее самой приёмки
+            log.warning("done sticker failed", exc_info=True)
 
 
 @router.callback_query(TaskCb.filter(F.a.in_({"return", "more", "cancel"})))

@@ -10,7 +10,7 @@ import pytest_asyncio
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
-from aiogram.types import CallbackQuery, Chat, File, Message, PhotoSize, Update, Voice
+from aiogram.types import CallbackQuery, Chat, File, Message, PhotoSize, Sticker, Update, Voice
 from aiogram.types import User as TgUser
 from sqlalchemy import select
 
@@ -42,6 +42,11 @@ class MockSession(BaseSession):
             return TgUser(id=BOT_ID, is_bot=True, first_name="Bolta", username="bolta_test_bot")
         if name == "SendMediaGroup":
             return [self._msg(method.chat_id).as_(bot) for _ in method.media]
+        if name == "SendSticker":
+            m = self._msg(method.chat_id)
+            m = m.model_copy(update={"sticker": Sticker(file_id="STICKER_FID", file_unique_id="s", type="regular",
+                                                        width=512, height=195, is_animated=False, is_video=False)})
+            return m.as_(bot)
         if name == "GetFile":
             return File(file_id=method.file_id, file_unique_id="u", file_path="voice/file.oga")
         if name.startswith("Send") or name.startswith("Edit"):
@@ -200,9 +205,20 @@ async def test_end_to_end(h: Harness):
     await h.press(sabina, TaskCb(a="approve", id=tid))
     async with h.db.session() as s:
         assert (await s.get(Task, tid)).status == TaskStatus.REVIEW
+    h.session.calls.clear()
     await h.press(owner, TaskCb(a="approve", id=tid))
     async with h.db.session() as s:
         assert (await s.get(Task, tid)).status == TaskStatus.DONE
+    # стикер «chopildi» — проверяющему сразу после подтверждения, исполнителю — после карточки
+    owner_calls = [type(c).__name__ for c in h.session.calls if getattr(c, "chat_id", None) == 1000]
+    assert owner_calls[-2:] == ["SendMessage", "SendSticker"]
+    first = [c for c in h.session.calls if type(c).__name__ == "SendSticker"][0]
+    assert first.sticker.path.name == "done_sticker.webp" and first.sticker.path.exists()
+    h.session.calls.clear()
+    await h.flush_outbox()
+    sab_calls = [c for c in h.session.calls if getattr(c, "chat_id", None) == 5000]
+    assert [type(c).__name__ for c in sab_calls] == ["SendMessage", "SendSticker"]
+    assert "Работа принята" in sab_calls[0].text and sab_calls[1].sticker == "STICKER_FID"  # уже без загрузки
 
     # смена username не рвёт привязку
     sabina_new = h.user(5000, "Сабина", "sabina_new")
