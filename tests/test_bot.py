@@ -216,6 +216,55 @@ async def test_end_to_end(h: Harness):
     assert "Работа принята" in hist and "Отправлена на проверку" in hist
 
 
+async def test_rename_and_give_task_from_card(h: Harness):
+    owner = h.user(1000, "Шеф")
+    sabina = h.user(5000, "Сабина", "sabina")
+    sab_id = await _uid(h, 5000)
+    owner_id = await _uid(h, 1000)
+
+    # переименование сотрудника из карточки
+    await h.press(owner, UserCb(a="card", id=sab_id))
+    card = h.session.calls[-1]
+    labels = [b.text for row in card.reply_markup.inline_keyboard for b in row]
+    assert "📝 Дать задачу" in labels and "✏️ Имя" in labels
+    await h.press(owner, UserCb(a="ed_name", id=sab_id))
+    assert "сейчас: «Сабина — замеры»" in h.last_text(1000)
+    await h.send(owner, "Сабина Каримова")
+    assert any("Имя изменено" in t for t in h.session.texts(1000)[-3:])
+    async with h.db.session() as s:
+        assert (await s.get(User, sab_id)).display_name == "Сабина Каримова"
+
+    # владелец может переименовать и себя
+    await h.press(owner, UserCb(a="ed_name", id=owner_id))
+    await h.send(owner, "Директор")
+    async with h.db.session() as s:
+        assert (await s.get(User, owner_id)).display_name == "Директор"
+
+    # сотрудник без прав не может переименовывать
+    await h.press(sabina, UserCb(a="ed_name", id=owner_id))
+    async with h.db.session() as s:
+        assert (await s.get(User, owner_id)).display_name == "Директор"
+
+    # «Дать задачу»: исполнитель уже выбран, после «Готово» — сразу предпросмотр
+    await h.press(owner, UserCb(a="give", id=sab_id))
+    assert "Новая задача для <b>Сабина Каримова</b>" in h.last_text(1000)
+    await h.send(owner, "Проверить фасады на складе")
+    await h.press(owner, TaskCb(a="c_done", id=0))
+    hub = h.last_text(1000)
+    assert "Предпросмотр" in hub and "Сабина Каримова" in hub
+    async with h.db.session() as s:
+        d = await s.scalar(select(Task).where(Task.status == TaskStatus.DRAFT).order_by(Task.id.desc()))
+        assert d.assignee_id == sab_id and "фасады" in d.description
+    await h.press(owner, DraftCb(a="send", id=d.id))
+    async with h.db.session() as s:
+        assert (await s.get(Task, d.id)).status == TaskStatus.PENDING_ACCEPTANCE
+
+    # вернуть имена для следующих тестов
+    async with h.db.session() as s:
+        (await s.get(User, sab_id)).display_name = "Сабина — замеры"
+        (await s.get(User, owner_id)).display_name = "Шеф"
+
+
 async def test_duplicate_update_ignored(h: Harness):
     owner = h.user(1000, "Шеф")
     await h.send(owner, "/start", update_id=777)

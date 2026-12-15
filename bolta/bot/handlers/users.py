@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select
 
 from bolta.bot.base import ask_input, on_input, safe_edit
+from bolta.bot.handlers.drafts import start_collect
 from bolta.db.base import Database
 from bolta.db.models import User
 from bolta.domain import permissions as P
@@ -25,6 +26,13 @@ router = Router(name="users")
 
 def _require_manager(me: User) -> None:
     P.require(P.has_perm(me, Perm.MANAGE_USERS), "Нет права управлять сотрудниками.")
+
+
+def can_edit_profile(me: User, u: User) -> bool:
+    """Имя, должность, отдел: управляющий сотрудниками — у всех, кроме владельцев; владелец — у всех, включая себя."""
+    if P.is_owner(me):
+        return True
+    return P.has_perm(me, Perm.MANAGE_USERS) and u.role != Role.OWNER
 
 
 async def users_overview(db: Database, me: User) -> tuple[str, object]:
@@ -72,11 +80,18 @@ async def show_user(target: Message | CallbackQuery, db: Database, me: User, use
     if u.role == Role.ADMIN:
         text += "\n\n<b>Права:</b> " + (", ".join(PERM_LABELS[Perm(p)] for p in u.perms) or "нет")
     b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if P.has_perm(me, Perm.CREATE_TASKS) and u.status == UserStatus.ACTIVE:
+        b.button(text="📝 Дать задачу", callback_data=UserCb(a="give", id=u.id))
+        rows.append(1)
     b.button(text="📋 Открытые задачи", callback_data=ListCb(scope="user", x=str(u.id)))
-    if P.has_perm(me, Perm.MANAGE_USERS) and u.role != Role.OWNER:
+    rows.append(1)
+    if can_edit_profile(me, u):
         b.button(text="✏️ Имя", callback_data=UserCb(a="ed_name", id=u.id))
         b.button(text="💼 Должность", callback_data=UserCb(a="ed_pos", id=u.id))
         b.button(text="🏢 Отдел", callback_data=UserCb(a="ed_dept", id=u.id))
+        rows.append(3)
+    if P.has_perm(me, Perm.MANAGE_USERS) and u.role != Role.OWNER:
         if u.status == UserStatus.ACTIVE:
             b.button(text="⛔️ Заблокировать", callback_data=UserCb(a="block", id=u.id))
         else:
@@ -91,7 +106,7 @@ async def show_user(target: Message | CallbackQuery, db: Database, me: User, use
         elif u.role == Role.ADMIN:
             b.button(text="🔑 Права администратора", callback_data=UserCb(a="perms", id=u.id))
             b.button(text="👤 Сделать сотрудником", callback_data=UserCb(a="role", id=u.id, x="employee"))
-    b.adjust(1, 3, 1)
+    b.adjust(*rows, 1)
     if isinstance(target, CallbackQuery):
         await safe_edit(target, text, b.as_markup())
     else:
@@ -104,6 +119,21 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
     if a == "card":
         await cb.answer()
         await show_user(cb, db, me, uid)
+        return
+    if a == "give":
+        await give_task(cb, state, db, me, uid)
+        return
+    if a in ("ed_name", "ed_pos", "ed_dept"):
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            P.require(u is not None and can_edit_profile(me, u), "Нет права менять данные этого сотрудника.")
+        labels = {"ed_name": "новое имя", "ed_pos": "должность", "ed_dept": "отдел"}
+        current = {"ed_name": u.display_name, "ed_pos": u.position, "ed_dept": u.department}[a]
+        prompt = f"Введите {labels[a]} для {h(u.name)}"
+        prompt += f" (сейчас: «{h(current)}»)" if current else ""
+        prompt += ":" if a == "ed_name" else " («-» — очистить):"
+        await cb.answer()
+        await ask_input(cb.message, state, "user_edit", prompt, K.cancel_kb(), uid=uid, field=a)
         return
     _require_manager(me)
     if a in ("pending", "inactive"):
@@ -170,12 +200,6 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
             await U.decline(s, me, u)
         await cb.answer("Запрос отклонён")
         await safe_edit(cb, f"❌ Запрос {h(u.name)} отклонён.")
-        return
-    if a in ("ed_name", "ed_pos", "ed_dept"):
-        labels = {"ed_name": "внутреннее имя", "ed_pos": "должность", "ed_dept": "отдел"}
-        await cb.answer()
-        await ask_input(cb.message, state, "user_edit", f"Введите {labels[a]} («-» — очистить):", K.cancel_kb(),
-                        uid=uid, field=a)
         return
     if a in ("block", "unblock", "archive"):
         status = {"block": UserStatus.BLOCKED, "unblock": UserStatus.ACTIVE, "archive": UserStatus.ARCHIVED}[a]
@@ -302,11 +326,10 @@ async def in_activation(message: Message, state: FSMContext, db: Database, me: U
 
 @on_input("user_edit")
 async def in_user_edit(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
-    _require_manager(me)
     value = None if text.strip() == "-" else text.strip()[:128]
     async with db.session() as s:
         u = await s.get(User, data["uid"])
-        P.require(u.role != Role.OWNER or P.is_owner(me))
+        P.require(u is not None and can_edit_profile(me, u), "Нет права менять данные этого сотрудника.")
         field = {"ed_name": "display_name", "ed_pos": "position", "ed_dept": "department"}[data["field"]]
         if field == "display_name" and not value:
             await message.answer("Имя не может быть пустым.")
@@ -315,6 +338,8 @@ async def in_user_edit(message: Message, state: FSMContext, db: Database, me: Us
         setattr(u, field, value)
         log_event(s, "user_edited", actor=me, user_id=u.id, field=field, old=old, new=value)
     await state.clear()
+    if field == "display_name":
+        await message.answer(f"✅ Имя изменено: «{h(old or '—')}» → «{h(value)}».")
     await show_user(message, db, me, data["uid"])
 
 
@@ -335,3 +360,23 @@ async def _make_invite(message: Message, db: Database, me: User, name: str | Non
         f"<code>{link}</code>\n\nОтправьте ссылку сотруднику. После перехода он сразу получит доступ"
         + (f" под именем «{h(name)}»." if name else ".")
     )
+
+
+async def give_task(cb: CallbackQuery, state: FSMContext, db: Database, me: User, uid: int) -> None:
+    """Задача прямо из карточки сотрудника: черновик с уже выбранным исполнителем."""
+    async with db.session() as s:
+        u = await s.get(User, uid)
+        if not P.is_active(u):
+            await cb.answer("Сотрудник не активен", show_alert=True)
+            return
+        draft = await T.create_draft(s, me)
+        draft.assignee_id = u.id
+        name = u.name
+        draft_id = draft.id
+    await state.clear()
+    await cb.answer()
+    await cb.message.answer(f"📝 Новая задача для <b>{h(name)}</b>.\n"
+                            "Опишите её: текст, голосовое, фото, видео или файл. Затем «Готово».",
+                            reply_markup=K.collect_kb())
+    await start_collect(cb.message, state, draft_id, first=False)
+
