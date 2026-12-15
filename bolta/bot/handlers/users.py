@@ -1,0 +1,337 @@
+"""Управление сотрудниками и администраторами."""
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from sqlalchemy import select
+
+from bolta.bot.base import ask_input, on_input, safe_edit
+from bolta.db.base import Database
+from bolta.db.models import User
+from bolta.domain import permissions as P
+from bolta.domain.statuses import OPEN_STATUSES, PERM_LABELS, Perm, Role, UserStatus
+from bolta.services import stats as S
+from bolta.services import tasks as T
+from bolta.services import users as U
+from bolta.services.notify import log_event
+from bolta.ui import keyboards as K
+from bolta.ui.callbacks import ListCb, UserCb
+from bolta.ui.render import h, user_card
+
+router = Router(name="users")
+
+
+def _require_manager(me: User) -> None:
+    P.require(P.has_perm(me, Perm.MANAGE_USERS), "Нет права управлять сотрудниками.")
+
+
+async def users_overview(db: Database, me: User) -> tuple[str, object]:
+    async with db.session() as s:
+        all_users = (await s.scalars(select(User).order_by(User.display_name, User.id))).all()
+    active = [u for u in all_users if u.status == UserStatus.ACTIVE]
+    pending = [u for u in all_users if u.status == UserStatus.PENDING]
+    inactive = [u for u in all_users if u.status in (UserStatus.BLOCKED, UserStatus.ARCHIVED)]
+    b = InlineKeyboardBuilder()
+    for u in active:
+        icon = {"owner": "👑", "admin": "🛡"}.get(u.role, "👤")
+        b.button(text=f"{icon} {u.name}" + (f" · {u.position}" if u.position else ""), callback_data=UserCb(a="card", id=u.id))
+    if pending:
+        b.button(text=f"⏳ Ожидают подтверждения ({len(pending)})", callback_data=UserCb(a="pending", id=0))
+    if inactive:
+        b.button(text=f"🗄 Заблокированные и архив ({len(inactive)})", callback_data=UserCb(a="inactive", id=0))
+    b.button(text="🔗 Создать приглашение", callback_data=UserCb(a="invite", id=0))
+    b.adjust(1)
+    text = (f"<b>👥 Сотрудники</b> — активных: {len(active)}\n"
+            "Новый сотрудник может нажать /start в боте — вам придёт запрос, "
+            "или отправьте ему одноразовое приглашение.")
+    return text, b.as_markup()
+
+
+@router.message(F.text == K.BTN_USERS)
+async def users_menu(message: Message, db: Database, me: User, state: FSMContext) -> None:
+    _require_manager(me)
+    await state.clear()
+    text, markup = await users_overview(db, me)
+    await message.answer(text, reply_markup=markup)
+
+
+async def show_user(target: Message | CallbackQuery, db: Database, me: User, user_id: int) -> None:
+    async with db.session() as s:
+        u = await s.get(User, user_id)
+        if u is None:
+            raise T.TaskError("Сотрудник не найден.")
+        tz = await T.tz_for(s, me)
+        tasks, subs = await S.load(s, me, None, assignee_id=u.id)
+        m = S.compute(tasks, subs)
+        open_cnt = sum(1 for t in tasks if t.status in OPEN_STATUSES)
+    stats_line = (f"Задач: {m.total} · выполнено: {m.done} · активных: {open_cnt} · "
+                  f"просрочено: {m.was_overdue} · в срок: {m.on_time_pct if m.on_time_pct is not None else '—'}%")
+    text = user_card(u, tz, stats_line)
+    if u.role == Role.ADMIN:
+        text += "\n\n<b>Права:</b> " + (", ".join(PERM_LABELS[Perm(p)] for p in u.perms) or "нет")
+    b = InlineKeyboardBuilder()
+    b.button(text="📋 Открытые задачи", callback_data=ListCb(scope="user", x=str(u.id)))
+    if P.has_perm(me, Perm.MANAGE_USERS) and u.role != Role.OWNER:
+        b.button(text="✏️ Имя", callback_data=UserCb(a="ed_name", id=u.id))
+        b.button(text="💼 Должность", callback_data=UserCb(a="ed_pos", id=u.id))
+        b.button(text="🏢 Отдел", callback_data=UserCb(a="ed_dept", id=u.id))
+        if u.status == UserStatus.ACTIVE:
+            b.button(text="⛔️ Заблокировать", callback_data=UserCb(a="block", id=u.id))
+        else:
+            b.button(text="✅ Разблокировать", callback_data=UserCb(a="unblock", id=u.id))
+        if u.status != UserStatus.ARCHIVED:
+            b.button(text="🗄 В архив", callback_data=UserCb(a="archive", id=u.id))
+        if open_cnt:
+            b.button(text=f"🔁 Переназначить его задачи ({open_cnt})", callback_data=UserCb(a="move_tasks", id=u.id))
+    if P.is_owner(me) and u.id != me.id and u.status == UserStatus.ACTIVE:
+        if u.role == Role.EMPLOYEE:
+            b.button(text="🛡 Сделать администратором", callback_data=UserCb(a="role", id=u.id, x="admin"))
+        elif u.role == Role.ADMIN:
+            b.button(text="🔑 Права администратора", callback_data=UserCb(a="perms", id=u.id))
+            b.button(text="👤 Сделать сотрудником", callback_data=UserCb(a="role", id=u.id, x="employee"))
+    b.adjust(1, 3, 1)
+    if isinstance(target, CallbackQuery):
+        await safe_edit(target, text, b.as_markup())
+    else:
+        await target.answer(text, reply_markup=b.as_markup())
+
+
+@router.callback_query(UserCb.filter())
+async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContext, db: Database, me: User) -> None:
+    a, uid, x = callback_data.a, callback_data.id, callback_data.x
+    if a == "card":
+        await cb.answer()
+        await show_user(cb, db, me, uid)
+        return
+    _require_manager(me)
+    if a in ("pending", "inactive"):
+        statuses = [UserStatus.PENDING] if a == "pending" else [UserStatus.BLOCKED, UserStatus.ARCHIVED]
+        async with db.session() as s:
+            users = (await s.scalars(select(User).where(User.status.in_(statuses)))).all()
+        b = InlineKeyboardBuilder()
+        for u in users:
+            label = u.name + (f" (@{u.tg_username})" if u.tg_username else "")
+            if a == "pending":
+                b.button(text=f"✅ {label}", callback_data=UserCb(a="activate", id=u.id))
+            else:
+                b.button(text=label, callback_data=UserCb(a="card", id=u.id))
+        b.button(text="⬅️ Назад", callback_data=UserCb(a="back", id=0))
+        b.adjust(1)
+        await cb.answer()
+        await safe_edit(cb, "Выберите сотрудника:" if users else "Список пуст.", b.as_markup())
+        return
+    if a == "back":
+        text, markup = await users_overview(db, me)
+        await cb.answer()
+        await safe_edit(cb, text, markup)
+        return
+    if a == "activate":
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            if u is None or u.status != UserStatus.PENDING:
+                await cb.answer("Запрос уже обработан.", show_alert=True)
+                return
+            suggestion = u.tg_name or ""
+        await cb.answer()
+        b = InlineKeyboardBuilder()
+        if suggestion:
+            b.button(text=f"Оставить «{suggestion[:40]}»", callback_data=UserCb(a="act_keep", id=uid))
+        b.button(text="✖️ Отмена", callback_data=UserCb(a="act_cancel", id=uid))
+        b.adjust(1)
+        await ask_input(cb.message, state, "act_name",
+                        "✏️ Введите внутреннее имя сотрудника (например, «Азиз — сборка»):",
+                        b.as_markup(), uid=uid, suggestion=suggestion)
+        return
+    if a == "act_keep":
+        data = await state.get_data()
+        await _act_step(cb.message, state, db, me, data.get("suggestion") or "", data)
+        await cb.answer()
+        return
+    if a in ("act_skip",):
+        data = await state.get_data()
+        await _act_step(cb.message, state, db, me, "", data)
+        await cb.answer()
+        return
+    if a == "act_cancel":
+        await state.clear()
+        await cb.answer("Отменено")
+        return
+    if a == "act_role":
+        data = await state.get_data()
+        data["role"] = x
+        await _finish_activation(cb.message, state, db, me, data)
+        await cb.answer()
+        return
+    if a == "decline":
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            await U.decline(s, me, u)
+        await cb.answer("Запрос отклонён")
+        await safe_edit(cb, f"❌ Запрос {h(u.name)} отклонён.")
+        return
+    if a in ("ed_name", "ed_pos", "ed_dept"):
+        labels = {"ed_name": "внутреннее имя", "ed_pos": "должность", "ed_dept": "отдел"}
+        await cb.answer()
+        await ask_input(cb.message, state, "user_edit", f"Введите {labels[a]} («-» — очистить):", K.cancel_kb(),
+                        uid=uid, field=a)
+        return
+    if a in ("block", "unblock", "archive"):
+        status = {"block": UserStatus.BLOCKED, "unblock": UserStatus.ACTIVE, "archive": UserStatus.ARCHIVED}[a]
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            await U.set_status(s, me, u, status)
+            open_cnt = len(await U.open_tasks_of(s, uid))
+        await cb.answer("Готово")
+        await show_user(cb, db, me, uid)
+        if status != UserStatus.ACTIVE and open_cnt:
+            await cb.message.answer(f"⚠️ У сотрудника {open_cnt} незавершённых задач. Переназначьте их.",
+                                    reply_markup=InlineKeyboardBuilder().button(
+                                        text="🔁 Переназначить", callback_data=UserCb(a="move_tasks", id=uid)).as_markup())
+        return
+    if a == "move_tasks":
+        async with db.session() as s:
+            users = await U.active_users(s, exclude={uid})
+        await cb.answer()
+        await cb.message.answer("Кому передать все незавершённые задачи?",
+                                reply_markup=K.user_pick_kb(users, "move_to", uid, cb_cls=UserCb))
+        return
+    if a == "move_to":
+        moved, failed = 0, 0
+        async with db.session() as s:
+            ids = [t.id for t in await U.open_tasks_of(s, uid) if t.status != "review"]
+        for tid in ids:
+            try:
+                async with db.session() as s:
+                    await T.reassign(s, me, tid, int(x))
+                moved += 1
+            except (T.TaskError, P.AccessDenied):
+                failed += 1
+        await cb.answer()
+        text = f"🔁 Переназначено задач: {moved}."
+        if failed:
+            text += f" Не удалось: {failed} (нет прав или задача на проверке)."
+        await safe_edit(cb, text)
+        return
+    if a == "role":
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            await U.set_role(s, me, u, Role(x))
+        await cb.answer("Роль изменена")
+        await show_user(cb, db, me, uid)
+        return
+    if a in ("perms", "perm"):
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            if a == "perm":
+                await U.toggle_perm(s, me, u, Perm(x))
+            perms = set(u.perms or [])
+        b = InlineKeyboardBuilder()
+        for p in Perm:
+            b.button(text=("✅ " if p.value in perms else "▫️ ") + PERM_LABELS[p], callback_data=UserCb(a="perm", id=uid, x=p.value))
+        b.button(text="⬅️ К карточке", callback_data=UserCb(a="card", id=uid))
+        b.adjust(1)
+        await cb.answer()
+        await safe_edit(cb, f"🔑 Права администратора <b>{h(u.name)}</b>:", b.as_markup())
+        return
+    if a == "invite":
+        await cb.answer()
+        b = InlineKeyboardBuilder()
+        b.button(text="Без имени — задам позже", callback_data=UserCb(a="invite_go", id=0))
+        await ask_input(cb.message, state, "invite_name", "Введите внутреннее имя будущего сотрудника:",
+                        b.as_markup())
+        return
+    if a == "invite_go":
+        await state.clear()
+        await _make_invite(cb.message, db, me, None)
+        await cb.answer()
+        return
+    await cb.answer()
+
+
+async def _act_step(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
+    """Пошаговая активация: имя → должность → отдел → роль."""
+    step = data.get("purpose")
+    skip = InlineKeyboardBuilder().button(text="Пропустить", callback_data=UserCb(a="act_skip", id=0)).as_markup()
+    if step == "act_name":
+        if not text.strip():
+            await message.answer("Имя не может быть пустым.")
+            return
+        data.update(purpose="act_pos", name=text.strip())
+        await state.set_data(data)
+        await message.answer("💼 Должность / роль сотрудника:", reply_markup=skip)
+    elif step == "act_pos":
+        data.update(purpose="act_dept", position=text.strip())
+        await state.set_data(data)
+        await message.answer("🏢 Отдел (необязательно):", reply_markup=skip)
+    elif step == "act_dept":
+        data.update(department=text.strip())
+        if P.is_owner(me):
+            data["purpose"] = "act_role"
+            await state.set_data(data)
+            b = InlineKeyboardBuilder()
+            b.button(text="👤 Сотрудник", callback_data=UserCb(a="act_role", id=0, x="employee"))
+            b.button(text="🛡 Администратор", callback_data=UserCb(a="act_role", id=0, x="admin"))
+            await message.answer("Роль в системе:", reply_markup=b.as_markup())
+        else:
+            data["role"] = "employee"
+            await _finish_activation(message, state, db, me, data)
+
+
+async def _finish_activation(message: Message, state: FSMContext, db: Database, me: User, data: dict) -> None:
+    async with db.session() as s:
+        u = await s.get(User, data["uid"])
+        if u is None or u.status != UserStatus.PENDING:
+            await state.clear()
+            await message.answer("Запрос уже обработан.")
+            return
+        await U.activate(s, me, u, data["name"], data.get("position"), data.get("department"), data.get("role", "employee"))
+        name = u.name
+    await state.clear()
+    await message.answer(f"✅ {h(name)} активирован(а) и получил(а) доступ.")
+
+
+@on_input("act_name")
+@on_input("act_pos")
+@on_input("act_dept")
+async def in_activation(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
+    _require_manager(me)
+    await _act_step(message, state, db, me, text, data)
+
+
+@on_input("user_edit")
+async def in_user_edit(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
+    _require_manager(me)
+    value = None if text.strip() == "-" else text.strip()[:128]
+    async with db.session() as s:
+        u = await s.get(User, data["uid"])
+        P.require(u.role != Role.OWNER or P.is_owner(me))
+        field = {"ed_name": "display_name", "ed_pos": "position", "ed_dept": "department"}[data["field"]]
+        if field == "display_name" and not value:
+            await message.answer("Имя не может быть пустым.")
+            return
+        old = getattr(u, field)
+        setattr(u, field, value)
+        log_event(s, "user_edited", actor=me, user_id=u.id, field=field, old=old, new=value)
+    await state.clear()
+    await show_user(message, db, me, data["uid"])
+
+
+@on_input("invite_name")
+async def in_invite(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
+    await state.clear()
+    await _make_invite(message, db, me, text)
+
+
+async def _make_invite(message: Message, db: Database, me: User, name: str | None) -> None:
+    async with db.session() as s:
+        inv = await U.create_invite(s, me, name)
+        token = inv.token
+    bot = await message.bot.me()
+    link = f"https://t.me/{bot.username}?start=inv_{token}"
+    await message.answer(
+        "🔗 Одноразовое приглашение (действует 48 часов):\n"
+        f"<code>{link}</code>\n\nОтправьте ссылку сотруднику. После перехода он сразу получит доступ"
+        + (f" под именем «{h(name)}»." if name else ".")
+    )
