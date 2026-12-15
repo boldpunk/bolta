@@ -17,6 +17,9 @@
 3. Railway соберёт образ, применит миграции (`alembic upgrade head`) и запустит бота.
    Формат адреса `postgresql://…` бот переводит на asyncpg сам.
 
+Наблюдение за деплоем из облачной сессии Claude: `scripts/railway.sh status | logs | wait <sha>`
+(токен Railway подставляет прокси сессии).
+
 Бот должен работать в **одном** экземпляре: два процесса с одним токеном мешают друг другу.
 Резервные копии базы — средствами Railway (Backups у сервиса PostgreSQL) или вручную:
 `pg_dump "$DATABASE_URL"` через `railway connect Postgres`.
