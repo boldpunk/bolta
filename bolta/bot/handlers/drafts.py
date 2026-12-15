@@ -238,7 +238,10 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
         async with db.session() as s:
             tz = await T.tz_for(s, me)
         await cb.answer()
-        await cb.message.answer("🗓 Желаемый срок выполнения (сотрудник сможет выбрать свой):",
+        await state.set_state(Flow.input)
+        await state.set_data({"purpose": "dl_manual", "ctx": "draft", "id": did})
+        await cb.message.answer("🗓 Желаемый срок выполнения (сотрудник сможет выбрать свой)."
+                                "\n\n✍️ Можно написать или надиктовать: «через 3 дня», «в пятницу к 12».",
                                 reply_markup=K.deadline_picker("draft", did, admin_deadline=None, tz=tz, allow_clear=True))
         return
     if a == "hard":

@@ -179,14 +179,14 @@ async def list_page(cb: CallbackQuery, callback_data: ListCb, db: Database, me: 
 
 
 @router.callback_query(TaskCb.filter(F.a == "accept"))
-async def accept(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: User) -> None:
+async def accept(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db: Database, me: User) -> None:
     async with db.session() as s:
         task = await T.get_task(s, callback_data.id)
         P.require(P.is_assignee(me, task), "Принять задачу может только назначенный исполнитель.")
         if task.status != TaskStatus.PENDING_ACCEPTANCE:
             raise T.TaskError("Задача уже принята или изменена.")
     await cb.answer()
-    await show_picker(cb.message, db, me, "accept", callback_data.id)
+    await show_picker(cb.message, db, me, "accept", callback_data.id, state)
 
 
 @router.callback_query(TaskCb.filter(F.a == "reject"))
@@ -218,15 +218,15 @@ async def progress(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: U
 
 
 @router.callback_query(TaskCb.filter(F.a == "extend"))
-async def extend(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: User) -> None:
+async def extend(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db: Database, me: User) -> None:
     await cb.answer()
-    await show_picker(cb.message, db, me, "ext", callback_data.id)
+    await show_picker(cb.message, db, me, "ext", callback_data.id, state)
 
 
 @router.callback_query(TaskCb.filter(F.a == "adl"))
-async def admin_deadline(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: User) -> None:
+async def admin_deadline(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db: Database, me: User) -> None:
     await cb.answer()
-    await show_picker(cb.message, db, me, "admin", callback_data.id)
+    await show_picker(cb.message, db, me, "admin", callback_data.id, state)
 
 
 COLLECT_PROMPTS = {

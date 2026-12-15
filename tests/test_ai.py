@@ -93,3 +93,45 @@ async def test_http_structured_ok(monkeypatch):
     assert out == {"intent": "list_overdue"}
     assert seen["response_format"]["json_schema"]["strict"] is True
     assert seen["auth"].startswith("Bearer ")
+
+
+def parts(**kw):
+    raw = {"found": True, "date": None, "days_from_today": None, "weekday": None, "minutes_from_now": None,
+           "time": None, "understood": ""}
+    raw.update(kw)
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected", "given"),
+    [
+        (parts(days_from_today=3), "2026-12-18 18:00", False),           # «3 дня» — дни, а не 15:00
+        (parts(days_from_today=2, time="10:00"), "2026-12-17 10:00", True),  # «2 kun soat 10»
+        (parts(weekday=4), "2026-12-18 18:00", False),                   # «juma kuni»
+        (parts(weekday=1), "2026-12-22 18:00", False),                   # сегодня вторник → следующий
+        (parts(date="2026-12-25", time="09:30"), "2026-12-25 09:30", True),
+        (parts(minutes_from_now=120), "2026-12-15 12:00", True),
+        (parts(time="15:00"), "2026-12-15 15:00", True),
+        (parts(time="09:00"), "2026-12-16 09:00", True),                 # уже прошло → завтра
+        (parts(found=False), None, False),
+        (parts(days_from_today=-1), None, False),                        # прошлое не принимаем
+    ],
+)
+def test_deadline_from_parts(raw, expected, given):
+    value, g = AI.deadline_from_parts(raw, TZ, NOW)
+    assert (value.astimezone(TZ).strftime("%Y-%m-%d %H:%M") if value else None) == expected
+    assert g is given
+
+
+async def test_parse_deadline_ai_prompt(monkeypatch):
+    seen = {}
+
+    async def fake(system, user, name, schema):
+        seen["system"], seen["user"] = system, user
+        return parts(days_from_today=2)
+
+    monkeypatch.setattr(AI, "chat_json", fake)
+    value, given = await AI.parse_deadline_ai("2 кун", TZ, NOW)
+    assert value.astimezone(TZ).strftime("%Y-%m-%d %H:%M") == "2026-12-17 18:00" and not given
+    assert "Фраза: 2 кун" in seen["user"] and "вт" in seen["user"].lower()
+    assert "КОЛИЧЕСТВО ДНЕЙ" in seen["system"] and "juma" in seen["system"]

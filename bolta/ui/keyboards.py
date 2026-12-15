@@ -261,7 +261,7 @@ def deadline_picker(ctx: str, target: int, *, admin_deadline: datetime | None, t
     for key, label in QUICK:
         b.button(text=label, callback_data=DlCb(ctx=ctx, id=target, a="quick", x=key))
     b.button(text="📅 Календарь", callback_data=DlCb(ctx=ctx, id=target, a="cal"))
-    b.button(text="⌨️ Ввести вручную", callback_data=DlCb(ctx=ctx, id=target, a="manual"))
+    b.button(text="⌨️ Написать или сказать", callback_data=DlCb(ctx=ctx, id=target, a="manual"))
     if allow_clear:
         b.button(text="Без срока", callback_data=DlCb(ctx=ctx, id=target, a="clear"))
     b.button(text="✖️ Отмена", callback_data=DlCb(ctx=ctx, id=target, a="cancel"))

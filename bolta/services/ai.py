@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -82,7 +82,8 @@ SYSTEM = """Ты — помощник Telegram-бота Bolta для поста�
 Для create_task заполни task:
 - title — короткое название в именительном падеже, 2–6 слов, с заглавной буквы («Сборка тумбы»).
 - assignee_ids — id сотрудников из справочника, если имя однозначно совпадает (учитывай падежи: «Азизу» = «Азиз»). Если имя названо, но не найдено или подходит нескольким — запиши его в unresolved_assignees, а в assignee_ids не добавляй.
-- deadline_phrase — фраза срока ровно как сказано («до завтра», «завтра до шести вечера»), иначе null.
+- deadline_phrase — фраза срока ровно как сказано («до завтра», «завтра до шести вечера», «3 дня», «2 kun»), иначе null.
+  Число + «дня/дней/kun/кун» — это количество дней («3 дня» = через 3 дня), а не время «3 часа дня».
 - deadline_iso — срок в формате YYYY-MM-DDTHH:MM по местному времени, если его можно вычислить; если время не названо — 18:00 и time_specified=false.
 - priority — только если сказано явно (срочно → urgent, важно → high), иначе null.
 - category — одна из списка категорий или null.
@@ -182,25 +183,80 @@ async def interpret(text: str, *, employees: list[Employee], categories: list[st
     return result
 
 
+_NULL_INT = {"type": ["integer", "null"]}
+
 DEADLINE_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["deadline_iso", "time_specified"],
-    "properties": {"deadline_iso": _NULL_STR, "time_specified": {"type": "boolean"}},
+    "type": "object", "additionalProperties": False,
+    "required": ["found", "date", "days_from_today", "weekday", "minutes_from_now", "time", "understood"],
+    "properties": {
+        "found": {"type": "boolean"},
+        "date": _NULL_STR,                 # YYYY-MM-DD, если названа конкретная дата
+        "days_from_today": _NULL_INT,      # «через 3 дня», «3 дня», «2 kun», «завтра» = 1
+        "weekday": _NULL_INT,              # 0 — понедельник … 6 — воскресенье, «в пятницу», «juma kuni»
+        "minutes_from_now": _NULL_INT,     # «через 2 часа» = 120, «30 daqiqadan keyin» = 30
+        "time": _NULL_STR,                 # HH:MM, только если время названо
+        "understood": {"type": "string"},  # как понят срок, коротко
+    },
 }
+
+DEADLINE_SYSTEM = """Пользователь называет срок выполнения задачи — по-русски или по-узбекски (латиница или кириллица),
+текстом или распознанной речью (возможны ошибки распознавания). Определи срок и разложи его на части. Ничего не выдумывай.
+
+Правила:
+- Число + «день/дня/дней/сутки» или «kun/кун» (в т. ч. «kundan keyin», «kun ichida») — это КОЛИЧЕСТВО ДНЕЙ, а не время:
+  «3 дня», «2 кун», «uch kun», «через 3 дня» → days_from_today=3, time=null.
+- «в 3 дня», «до 4 дня» (час + «дня») — это время 15:00 / 16:00, а не дни.
+- «неделя/hafta» — 7 дней на каждую; «завтра/ertaga/эртага» = 1 день, «послезавтра/indinga/индинга» = 2, «сегодня/bugun/бугун» = 0.
+- Дни недели: dushanba/душанба=0, seshanba=1, chorshanba=2, payshanba=3, juma/жума=4, shanba=5, yakshanba=6 → weekday.
+- «через N часов/минут», «N soatdan keyin» → minutes_from_now.
+- Время: «soat 18», «18:00», «в 6 вечера», «kechqurun 6 da» → time="18:00". «ertalab 9 da» → "09:00". Если время не названо — time=null.
+- Конкретная дата («25.12», «25 dekabr») → date (ближайшая в будущем).
+- Заполни только одно из: date, days_from_today, weekday, minutes_from_now. Если срок не назван — found=false.
+- understood — как понят срок, 2–6 слов на языке пользователя."""
 
 
 async def parse_deadline_ai(text: str, tz: ZoneInfo, now: datetime | None = None) -> tuple[datetime | None, bool]:
-    """Срок из свободной фразы, когда локальный разбор не справился."""
+    """Срок из свободной фразы (текст или расшифровка голоса). Даты считаем сами — модель только раскладывает фразу."""
     now = now or utcnow()
     loc = to_local(now, tz)
-    raw = await chat_json(
-        "Преобразуй фразу о сроке в дату и время по местному времени (YYYY-MM-DDTHH:MM). "
-        "Если время не названо — 18:00 и time_specified=false. Если срок не назван — deadline_iso=null.",
-        f"Сейчас: {loc:%Y-%m-%d %H:%M}, {WEEKDAYS_SHORT[loc.weekday()]}.\nФраза: {text}",
-        "bolta_deadline", DEADLINE_SCHEMA)
-    dl, _ = resolve_deadline(None, raw.get("deadline_iso"), tz, now)
-    if dl is None or dl <= now:
+    raw = await chat_json(DEADLINE_SYSTEM,
+                          f"Сейчас: {loc:%Y-%m-%d %H:%M}, {WEEKDAYS_SHORT[loc.weekday()]}.\nФраза: {text}",
+                          "bolta_deadline", DEADLINE_SCHEMA)
+    return deadline_from_parts(raw, tz, now)
+
+
+def deadline_from_parts(raw: dict[str, Any], tz: ZoneInfo, now: datetime) -> tuple[datetime | None, bool]:
+    if not raw.get("found"):
         return None, False
-    return dl, bool(raw.get("time_specified"))
+    loc = to_local(now, tz)
+    tm: time | None = None
+    if raw.get("time"):
+        try:
+            hh, mm = str(raw["time"]).split(":")[:2]
+            tm = time(int(hh) % 24, int(mm))
+        except (ValueError, TypeError):
+            tm = None
+    if raw.get("minutes_from_now") is not None:
+        value = now + timedelta(minutes=int(raw["minutes_from_now"]))
+        return value.astimezone(UTC).replace(second=0, microsecond=0), True
+    day: date | None = None
+    if raw.get("date"):
+        try:
+            day = date.fromisoformat(raw["date"])
+        except ValueError:
+            day = None
+    if day is None and raw.get("days_from_today") is not None:
+        day = loc.date() + timedelta(days=int(raw["days_from_today"]))
+    if day is None and raw.get("weekday") is not None and 0 <= int(raw["weekday"]) <= 6:
+        day = loc.date() + timedelta(days=(int(raw["weekday"]) - loc.weekday()) % 7 or 7)
+    if day is None:
+        if tm is None:
+            return None, False
+        day = loc.date() if datetime.combine(loc.date(), tm, tzinfo=tz) > loc else loc.date() + timedelta(days=1)
+    value = datetime.combine(day, tm or time(18, 0), tzinfo=tz).astimezone(UTC)
+    if value <= now:
+        return None, False
+    return value, tm is not None
 
 
 SUMMARY_SYSTEM = """Ты — помощник руководителя. По данным о задачах напиши короткий вывод (3–6 пунктов, по-русски):

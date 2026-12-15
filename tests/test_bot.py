@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import itertools
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -437,6 +437,24 @@ async def test_voice_deadline_and_ai_failure(h: Harness, ai, monkeypatch):
     await h.send(sabina, voice="VOICE2")
     texts = h.session.texts(5000)
     assert any("Распознано" in t for t in texts[-3:]) and "Подтвердить" in texts[-1]
+
+    await h.press(sabina, DlCb(ctx="ext", id=tid, a="cancel"))
+
+    # срок можно написать сразу после открытия выбора, без «Написать или сказать»; ИИ понимает «2 кун»
+    await h.press(sabina, TaskCb(a="extend", id=tid))
+    assert "надиктуйте" in h.last_text(5000)
+    ai["answers"].append({"found": True, "date": None, "days_from_today": 2, "weekday": None,
+                          "minutes_from_now": None, "time": None, "understood": "через 2 дня"})
+    await h.send(sabina, "2 кун")
+    assert "Фраза: 2 кун" in ai["prompts"][-1]
+    from zoneinfo import ZoneInfo
+
+    from bolta.domain.timeutil import fmt_dt, local_combine, to_local, utcnow
+
+    tz = ZoneInfo("Asia/Tashkent")
+    expected = local_combine(to_local(utcnow(), tz).date() + timedelta(days=2), time(18, 0), tz)
+    assert fmt_dt(expected, tz, with_weekday=True) in h.last_text(5000) and "Подтвердить" in h.last_text(5000)
+    await h.press(sabina, DlCb(ctx="ext", id=tid, a="cancel"))
 
     # ИИ недоступен → сообщение руководителя всё равно становится черновиком
     async def broken(*a, **kw):

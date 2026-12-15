@@ -3,13 +3,14 @@ accept — сотрудник принимает задачу; ext — запр�
 admin — постановщик меняет срок."""
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, time, timedelta
 
 from aiogram import Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from bolta.bot.base import ask_input, on_input, safe_edit
+from bolta.bot.base import Flow, ask_input, on_input, safe_edit
 from bolta.bot.handlers.drafts import show_hub
 from bolta.db.base import Database
 from bolta.db.models import User
@@ -23,7 +24,9 @@ from bolta.ui import keyboards as K
 from bolta.ui.callbacks import DlCb
 from bolta.ui.render import h
 
+log = logging.getLogger(__name__)
 router = Router(name="deadline")
+VOICE_HINT = "\n\n✍️ Или просто напишите / надиктуйте голосом: «через 3 дня», «завтра в 15:00», «ertaga soat 18»."
 
 TITLES = {
     "accept": "🗓 Укажите срок выполнения",
@@ -48,8 +51,12 @@ async def _check_access(db: Database, me: User, ctx: str, target: int):
         return tz, task
 
 
-async def show_picker(target: Message | CallbackQuery, db: Database, me: User, ctx: str, task_id: int) -> None:
+async def show_picker(target: Message | CallbackQuery, db: Database, me: User, ctx: str, task_id: int,
+                      state: FSMContext | None = None) -> None:
     tz, task = await _check_access(db, me, ctx, task_id)
+    if state is not None:  # срок можно сразу написать или надиктовать, не нажимая «Ввести вручную»
+        await state.set_state(Flow.input)
+        await state.set_data({"purpose": "dl_manual", "ctx": ctx, "id": task_id})
     admin_dl = task.desired_deadline if task is not None and ctx == "accept" else None
     text = TITLES[ctx]
     if task is not None:
@@ -59,6 +66,8 @@ async def show_picker(target: Message | CallbackQuery, db: Database, me: User, c
             text += f"\n{kind}: {fmt_dt(task.desired_deadline, tz, True)}"
         if task.deadline and ctx in ("ext", "admin"):
             text += f"\nТекущий срок: {fmt_dt(task.deadline, tz, True)}"
+    if state is not None:
+        text += VOICE_HINT
     markup = K.deadline_picker(ctx, task_id, admin_deadline=admin_dl, tz=tz, allow_clear=ctx == "draft")
     if isinstance(target, CallbackQuery):
         await safe_edit(target, text, markup)
@@ -150,14 +159,15 @@ async def on_dl(cb: CallbackQuery, callback_data: DlCb, state: FSMContext, db: D
     if a == "manual":
         await cb.answer()
         await ask_input(cb.message, state, "dl_manual",
-                        "Напишите срок, например:\n• <code>25.12 18:00</code>\n• <code>завтра до 6 вечера</code>\n"
-                        "• <code>в пятницу 10:00</code>\n• <code>через 3 дня</code>",
+                        "Напишите срок или надиктуйте голосом, например:\n• <code>25.12 18:00</code>\n"
+                        "• <code>завтра до 6 вечера</code>\n• <code>в пятницу 10:00</code>\n• <code>через 3 дня</code>\n"
+                        "• <code>ertaga soat 18</code> / <code>2 kun</code>",
                         K.cancel_kb(), ctx=ctx, id=tid)
         return
     if a == "back":
         await cb.answer()
         await state.clear()
-        await show_picker(cb, db, me, ctx, tid)
+        await show_picker(cb, db, me, ctx, tid, state)
         return
     if a == "cancel":
         await cb.answer("Отменено")
@@ -207,26 +217,35 @@ async def finalize(cb: CallbackQuery, state: FSMContext, db: Database, me: User,
         await safe_edit(cb, "🗓 Срок изменён, исполнитель уведомлён.", K.open_task_kb(tid))
 
 
+async def understand_deadline(db: Database, text: str, tz) -> tuple[datetime | None, bool]:
+    """Срок из текста или расшифровки голоса: сначала ИИ (понимает живую речь, русский и узбекский),
+    при недоступности ИИ — локальный разбор. Результат всегда показывается на подтверждение."""
+    from bolta.bot.handlers.assistant import ai_enabled
+
+    if await ai_enabled(db):
+        try:
+            value, given = await AI.parse_deadline_ai(text, tz)
+            if value:
+                return value, given
+        except Exception:  # noqa: BLE001 — ИИ недоступен: локальный разбор ниже
+            log.warning("AI deadline parse failed", exc_info=True)
+    parsed = parse_deadline(text, tz)
+    if parsed:
+        return parsed.value, parsed.time_was_given
+    return None, False
+
+
 @on_input("dl_manual")
 async def in_manual(message: Message, state: FSMContext, db: Database, me: User, text: str, data: dict) -> None:
     async with db.session() as s:
         tz = await T.tz_for(s, me)
-    parsed = parse_deadline(text, tz)
-    if parsed is None:
-        from bolta.bot.handlers.assistant import ai_enabled
-
-        if await ai_enabled(db):
-            try:
-                value, given = await AI.parse_deadline_ai(text, tz)
-            except Exception:  # noqa: BLE001 — ИИ недоступен: просим ввести иначе
-                value, given = None, False
-            if value:
-                await propose(message, state, db, me, data["ctx"], data["id"], value, time_given=given)
-                return
-        await message.answer("Не удалось распознать срок. Попробуйте, например: <code>25.12 18:00</code> "
-                             "или <code>завтра в 15:00</code>.", reply_markup=K.cancel_kb())
+    value, given = await understand_deadline(db, text, tz)
+    if value is None:
+        await message.answer("Не удалось распознать срок. Напишите или скажите иначе, например: "
+                             "<code>через 3 дня</code>, <code>25.12 18:00</code>, <code>завтра в 15:00</code>.",
+                             reply_markup=K.cancel_kb())
         return
-    await propose(message, state, db, me, data["ctx"], data["id"], parsed.value, time_given=parsed.time_was_given)
+    await propose(message, state, db, me, data["ctx"], data["id"], value, time_given=given)
 
 
 @on_input("dl_time")
