@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select
 
-from bolta.bot.base import Flow, albums, ask_input, extract, on_collect_done, on_input, safe_edit
+from bolta.bot.base import Flow, albums, ask_input, on_collect_done, on_input, safe_edit
 from bolta.db.base import Database
 from bolta.db.models import Task, User
 from bolta.domain import permissions as P
@@ -95,8 +95,8 @@ async def open_draft(cb: CallbackQuery, callback_data: DraftCb, state: FSMContex
 # --- сбор материалов -----------------------------------------------------------------
 
 
-async def collect_draft_item(message: Message, state: FSMContext, db: Database, me: User, data: dict[str, Any]) -> None:
-    text, att = extract(message)
+async def collect_draft_item(message: Message, state: FSMContext, db: Database, me: User, data: dict[str, Any],
+                             text: str | None, att: dict[str, Any] | None) -> None:
     async with db.session() as s:
         draft = await T.get_draft(s, me, data["id"])
         await T.append_to_draft(s, me, draft, T.Content(text or "", [att] if att else []))
@@ -104,9 +104,9 @@ async def collect_draft_item(message: Message, state: FSMContext, db: Database, 
         await message.answer("➕ Добавлено. Можно отправить ещё или нажать «Готово».", reply_markup=K.collect_kb())
 
 
-async def idle_admin_message(message: Message, state: FSMContext, db: Database, me: User) -> None:
-    """Любое сообщение администратора вне сценария → черновик задачи из него."""
-    text, att = extract(message)
+async def idle_admin_message(message: Message, state: FSMContext, db: Database, me: User,
+                             text: str | None, att: dict[str, Any] | None) -> None:
+    """Сообщение администратора вне сценария (пересылка, фото, файл) → черновик задачи из него."""
     async with db.session() as s:
         draft = await T.create_draft(s, me, T.Content(text or "", [att] if att else []))
     await start_collect(message, state, draft.id, first=False)
@@ -154,14 +154,18 @@ async def draft_cancel(cb: CallbackQuery, db: Database, me: User, data: dict[str
 # --- редактирование черновика -------------------------------------------------------
 
 
-async def pick_assignee(cb: CallbackQuery, db: Database, me: User, draft_id: int) -> None:
+async def pick_assignee_msg(message: Message, db: Database, draft_id: int) -> None:
     async with db.session() as s:
         users = await U.active_users(s)
     if not users:
-        await cb.message.answer("Нет активных сотрудников. Подключите сотрудников в разделе «Сотрудники».")
+        await message.answer("Нет активных сотрудников. Подключите сотрудников в разделе «Сотрудники».")
         return
-    await cb.message.answer("🎯 Выберите ответственного исполнителя:",
-                            reply_markup=K.user_pick_kb(users, "set_assignee", draft_id))
+    await message.answer("🎯 Выберите ответственного исполнителя:",
+                         reply_markup=K.user_pick_kb(users, "set_assignee", draft_id))
+
+
+async def pick_assignee(cb: CallbackQuery, db: Database, me: User, draft_id: int) -> None:
+    await pick_assignee_msg(cb.message, db, draft_id)
 
 
 @router.callback_query(DraftCb.filter())

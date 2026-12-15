@@ -18,6 +18,8 @@ class Database:
         kwargs = {}
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"timeout": 30}
+        if not url.startswith("sqlite"):
+            kwargs["pool_pre_ping"] = True  # Railway/облако может рвать простаивающие соединения
         self.engine: AsyncEngine = create_async_engine(url, **kwargs)
         if url.startswith("sqlite"):
 
@@ -40,9 +42,14 @@ class Database:
                 await s.rollback()
                 raise
 
-    async def init(self) -> None:
+    async def init(self, create_schema: bool | None = None) -> None:
+        """SQLite (разработка, тесты) — схема создаётся сама. PostgreSQL — схемой управляет Alembic
+        (`alembic upgrade head` перед запуском), здесь только проверяется защита журнала."""
+        if create_schema is None:
+            create_schema = self.engine.dialect.name == "sqlite"
         async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            if create_schema:
+                await conn.run_sync(Base.metadata.create_all)
             if self.engine.dialect.name == "postgresql":
                 # Журнал событий нельзя изменить или удалить даже напрямую через SQL
                 await conn.execute(text(

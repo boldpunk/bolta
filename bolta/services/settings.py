@@ -33,6 +33,12 @@ DEFAULTS: dict[str, Any] = {
     # Ежедневная сводка руководителю (локальное время) или None
     "daily_report_time": "09:00",
     "daily_report_last": None,
+    # Недельный отчёт: день недели (0 — понедельник) в то же время, что и ежедневная сводка; None — выкл.
+    "weekly_report_day": 0,
+    "weekly_report_last": None,
+    # ИИ (OpenAI): голос → текст, понимание задач и команд, выводы в сводках
+    "ai_enabled": True,
+    "ai_summaries": True,
 }
 
 REMINDER_LABELS = {"h24": "за 24 часа", "h3": "за 3 часа", "h1": "за 1 час"}
@@ -63,3 +69,8 @@ async def get_all(session: AsyncSession) -> dict[str, Any]:
 
 async def get_timezone_name(session: AsyncSession) -> str:
     return (await get_setting(session, "timezone")) or get_config().default_timezone
+
+
+async def ai_on(session: AsyncSession) -> bool:
+    """ИИ разрешён и окружением (AI_DISABLED), и настройкой администратора."""
+    return not get_config().ai_disabled and bool(await get_setting(session, "ai_enabled"))

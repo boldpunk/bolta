@@ -6,7 +6,14 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from bolta.bot.base import COLLECT_DONE, INPUT_HANDLERS, Flow, albums, extract
+from bolta.bot.base import COLLECT_DONE, INPUT_HANDLERS, Flow, albums
+from bolta.bot.handlers.assistant import (
+    audio_of,
+    extract_with_transcript,
+    handle_admin_message,
+    handle_employee_message,
+    voice_as_text,
+)
 from bolta.bot.handlers.drafts import collect_draft_item, draft_cancel, idle_admin_message
 from bolta.db.base import Database
 from bolta.db.models import User
@@ -28,9 +35,12 @@ async def on_input(message: Message, state: FSMContext, db: Database, me: User) 
         await message.answer("Действие устарело. Начните заново.", reply_markup=K.menu_for(me))
         return
     text = (message.text or "").strip()
+    if not text and audio_of(message) is not None:
+        text = (await voice_as_text(message, db) or "").strip()
+        if not text:
+            return
     if not text:
-        await message.answer("Пожалуйста, отправьте ответ текстом (распознавание голоса — в следующей версии).",
-                             reply_markup=K.cancel_kb())
+        await message.answer("Пожалуйста, отправьте ответ текстом или голосовым.", reply_markup=K.cancel_kb())
         return
     await handler(message, state, db, me, text, data)
 
@@ -39,10 +49,10 @@ async def on_input(message: Message, state: FSMContext, db: Database, me: User) 
 async def on_collect(message: Message, state: FSMContext, db: Database, me: User) -> None:
     data = await state.get_data()
     purpose = data.get("purpose")
+    text, att = await extract_with_transcript(message, db)
     if purpose == "draft":
-        await collect_draft_item(message, state, db, me, data)
+        await collect_draft_item(message, state, db, me, data, text, att)
         return
-    text, att = extract(message)
     items = data.get("items") or {"text": "", "attachments": []}
     if text:
         items["text"] = f"{items['text']}\n{text}".strip()
@@ -95,7 +105,12 @@ async def idle(message: Message, state: FSMContext, db: Database, me: User) -> N
         await message.answer("Неизвестная команда. /help — помощь.", reply_markup=K.menu_for(me))
         return
     if P.has_perm(me, Perm.CREATE_TASKS):
-        await idle_admin_message(message, state, db, me)
+        if await handle_admin_message(message, state, db, me):
+            return
+        text, att = await extract_with_transcript(message, db)
+        await idle_admin_message(message, state, db, me, text, att)
+        return
+    if await handle_employee_message(message, db, me):
         return
     await message.answer(
         "Чтобы отправить отчёт или комментарий, откройте задачу («📌 Мои задачи») и нажмите нужную кнопку.",

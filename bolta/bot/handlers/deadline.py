@@ -17,6 +17,7 @@ from bolta.domain import permissions as P
 from bolta.domain.dateparse import parse_deadline
 from bolta.domain.statuses import TaskStatus, task_code
 from bolta.domain.timeutil import fmt_dt, local_combine, to_local, utcnow
+from bolta.services import ai as AI
 from bolta.services import tasks as T
 from bolta.ui import keyboards as K
 from bolta.ui.callbacks import DlCb
@@ -212,6 +213,16 @@ async def in_manual(message: Message, state: FSMContext, db: Database, me: User,
         tz = await T.tz_for(s, me)
     parsed = parse_deadline(text, tz)
     if parsed is None:
+        from bolta.bot.handlers.assistant import ai_enabled
+
+        if await ai_enabled(db):
+            try:
+                value, given = await AI.parse_deadline_ai(text, tz)
+            except Exception:  # noqa: BLE001 — ИИ недоступен: просим ввести иначе
+                value, given = None, False
+            if value:
+                await propose(message, state, db, me, data["ctx"], data["id"], value, time_given=given)
+                return
         await message.answer("Не удалось распознать срок. Попробуйте, например: <code>25.12 18:00</code> "
                              "или <code>завтра в 15:00</code>.", reply_markup=K.cancel_kb())
         return

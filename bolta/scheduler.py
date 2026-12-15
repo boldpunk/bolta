@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
 
 from aiogram import Bot
@@ -22,11 +23,13 @@ from bolta.db.base import Database
 from bolta.db.models import Notification, ProcessedUpdate, Reminder, Task, User
 from bolta.domain.statuses import WORKING_STATUSES, Role, TaskStatus, UserStatus, task_code
 from bolta.domain.timeutil import fmt_dt, get_tz, in_quiet_hours, to_local, utcnow
+from bolta.services import ai as AI
 from bolta.services import queries as Q
 from bolta.services import reminders as R
+from bolta.services import stats as S
 from bolta.services import tasks as T
 from bolta.services.notify import enqueue, load_markup, log_event
-from bolta.services.settings import REMINDER_LABELS, get_all, get_setting, get_timezone_name, set_setting
+from bolta.services.settings import REMINDER_LABELS, ai_on, get_all, get_setting, get_timezone_name, set_setting
 from bolta.ui import keyboards as K
 from bolta.ui.render import h, task_line
 
@@ -197,11 +200,76 @@ async def daily_report(session: AsyncSession, now: datetime | None = None) -> bo
         ]
         if c["rejected"]:
             lines.append(f"✋ Отклонены, нужно решение: {c['rejected']}")
+        atz = await T.tz_for(session, adm)
         if overdue:
-            atz = await T.tz_for(session, adm)
             lines.append("\n<b>Просроченные:</b>")
             lines += [f"• {h(task_line(t, atz))}" for t in overdue]
-        enqueue(session, adm, "\n".join(lines))
+        soon = await _due_soon(session, adm, now)
+        if soon:
+            lines.append("\n<b>Срок в ближайшие 24 часа:</b>")
+            lines += [f"• {h(task_line(t, atz))}" for t in soon]
+        lines.append(await ai_comment(session, "\n".join(lines)))
+        enqueue(session, adm, "\n".join(x for x in lines if x)[:4000])
+    return True
+
+
+async def _due_soon(session: AsyncSession, adm: User, now: datetime) -> list[Task]:
+    items, _ = await Q.page(session, "active", adm, 0, 50)
+    return [t for t in items if t.status in WORKING_STATUSES and t.deadline
+            and now <= t.deadline <= now + timedelta(hours=24)][:8]
+
+
+def _plain(html_text: str) -> str:
+    return re.sub(r"<[^>]+>", "", html_text)
+
+
+async def ai_comment(session: AsyncSession, report: str) -> str:
+    """Короткий вывод ИИ к отчёту (если включено). Ошибка ИИ не мешает отправке отчёта."""
+    if not await ai_on(session) or not await get_setting(session, "ai_summaries"):
+        return ""
+    try:
+        text = await AI.summarize(_plain(report))
+    except Exception as e:  # noqa: BLE001
+        log.warning("AI summary failed: %s", e)
+        return ""
+    return f"\n🤖 <b>Выводы ИИ</b>\n{h(text)}" if text else ""
+
+
+async def weekly_report(session: AsyncSession, now: datetime | None = None) -> bool:
+    """Недельный отчёт: показатели за 7 дней, по сотрудникам, замечания при возвратах и выводы ИИ."""
+    now = now or utcnow()
+    day = await get_setting(session, "weekly_report_day")
+    at = await get_setting(session, "daily_report_time") or "09:00"
+    if day is None:
+        return False
+    tz = get_tz(await get_timezone_name(session))
+    loc = to_local(now, tz)
+    hh, mm = map(int, at.split(":"))
+    if loc.weekday() != day or (loc.hour, loc.minute) < (hh, mm):
+        return False
+    if await get_setting(session, "weekly_report_last") == loc.date().isoformat():
+        return False
+    await set_setting(session, "weekly_report_last", loc.date().isoformat())
+    since = now - timedelta(days=7)
+    admins = (await session.scalars(
+        select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]))
+    )).all()
+    for adm in admins:
+        tasks, subs = await S.load(session, adm, since)
+        if not tasks:
+            continue
+        m = S.compute(tasks, subs)
+        parts = [S.dashboard_text(m, f"📅 Недельный отчёт ({to_local(since, tz):%d.%m}–{loc:%d.%m})")]
+        rows = S.by_employee(tasks, subs)
+        if rows:
+            parts.append("<b>По сотрудникам</b>\n" + "\n\n".join(S.employee_text(em, h(u.name)) for u, em in rows))
+        notes = [f"• {h(t.title)}: {h(sb.decision_note)}" for t in tasks for sb in subs.get(t.id, [])
+                 if sb.decision == "returned" and sb.decision_note and sb.decided_at and sb.decided_at >= since]
+        if notes:
+            parts.append("<b>Замечания при возвратах</b>\n" + "\n".join(notes[:15]))
+        text = "\n\n".join(parts)
+        text += await ai_comment(session, text)
+        enqueue(session, adm, text[:4000])
     return True
 
 
@@ -224,6 +292,8 @@ async def scheduler_loop(db: Database, stop: asyncio.Event) -> None:
                 await process_reminders(s)
             async with db.session() as s:
                 await daily_report(s)
+            async with db.session() as s:
+                await weekly_report(s)
             if tick % 120 == 0:
                 async with db.session() as s:
                     await cleanup(s)

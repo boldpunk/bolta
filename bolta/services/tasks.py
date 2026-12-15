@@ -28,6 +28,7 @@ from bolta.domain.statuses import (
     FINAL_STATUSES,
     WORKING_STATUSES,
     Perm,
+    Priority,
     Role,
     TaskStatus,
     UserStatus,
@@ -166,6 +167,7 @@ def _save_attachments(session: AsyncSession, task: Task, actor: User, items: lis
             mime_type=it.get("mime_type"),
             file_size=it.get("file_size"),
             caption=it.get("caption"),
+            transcript=it.get("transcript"),
             uploaded_by_id=actor.id,
         )
         session.add(a)
@@ -659,3 +661,48 @@ async def submissions(session: AsyncSession, task_id: int) -> list[Submission]:
     return list((await session.scalars(
         select(Submission).where(Submission.task_id == task_id).order_by(Submission.version)
     )).all())
+
+
+# --- заполнение черновика по разбору ИИ ------------------------------------------------
+
+
+async def fill_draft_from_ai(session: AsyncSession, draft: Task, interp, tz: ZoneInfo) -> list[str]:
+    """Перенести распознанные поля в черновик. Возвращает предупреждения для предпросмотра.
+    Отправка остаётся за руководителем (кнопка «Отправить задачу»)."""
+    notes: list[str] = []
+    t = interp.task
+    if t.get("title"):
+        draft.title = t["title"].strip()[:256]
+    ids = list(dict.fromkeys(t.get("assignee_ids") or []))
+    users = [u for u in [await session.get(User, i) for i in ids] if P.is_active(u)]
+    if users:
+        draft.assignee_id = users[0].id
+        await session.flush()
+        await set_participants(session, draft, [u.id for u in users[1:]])
+        if len(users) > 1:
+            notes.append(f"Ответственный — {h(users[0].name)}, остальные добавлены участниками. Проверьте.")
+    unresolved = t.get("unresolved_assignees") or []
+    if unresolved:
+        notes.append("Не удалось однозначно определить исполнителя: " + h(", ".join(unresolved)) + ". Выберите его.")
+    elif not users:
+        notes.append("Исполнитель не назван — выберите его.")
+    if interp.deadline:
+        draft.desired_deadline = interp.deadline
+        if not interp.time_specified:
+            notes.append(f"Время срока не названо — поставил {fmt_dt(interp.deadline, tz)}. Уточните при необходимости.")
+    if t.get("priority") in {p.value for p in Priority}:
+        draft.priority = t["priority"]
+    categories = await get_setting(session, "categories") or []
+    if t.get("category") in categories:
+        draft.category = t["category"]
+    crit = []
+    if t.get("checklist"):
+        crit += [f"☐ {item}" for item in t["checklist"]]
+    if t.get("result_criteria"):
+        crit.append(f"📷 {t['result_criteria']}")
+    if crit:
+        draft.criteria = "\n".join(crit)
+    if t.get("location"):
+        draft.location = t["location"][:256]
+    await session.flush()
+    return notes

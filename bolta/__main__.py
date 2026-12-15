@@ -47,13 +47,16 @@ async def main() -> None:
     await db.init()
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher(db)
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Начать / запросить доступ"),
-        BotCommand(command="menu", description="Главное меню"),
-        BotCommand(command="new", description="Создать задачу"),
-        BotCommand(command="cancel", description="Отменить текущее действие"),
-        BotCommand(command="help", description="Помощь"),
-    ])
+    try:
+        await bot.set_my_commands([
+            BotCommand(command="start", description="Начать / запросить доступ"),
+            BotCommand(command="menu", description="Главное меню"),
+            BotCommand(command="new", description="Создать задачу"),
+            BotCommand(command="cancel", description="Отменить текущее действие"),
+            BotCommand(command="help", description="Помощь"),
+        ])
+    except Exception as e:  # noqa: BLE001 — меню команд не критично, polling сам переподключается
+        log.warning("set_my_commands failed: %s", e)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

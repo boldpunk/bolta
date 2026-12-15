@@ -3,23 +3,24 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
-from aiogram.types import CallbackQuery, Chat, Message, PhotoSize, Update
+from aiogram.types import CallbackQuery, Chat, File, Message, PhotoSize, Update, Voice
 from aiogram.types import User as TgUser
 from sqlalchemy import select
 
 from bolta.__main__ import build_dispatcher
-from bolta.db.base import Database
 from bolta.db.models import Task, User
 from bolta.domain.statuses import TaskStatus, UserStatus
 from bolta.scheduler import deliver_pending
 from bolta.services.settings import set_setting
 from bolta.ui.callbacks import DlCb, DraftCb, TaskCb, UserCb
+from tests.conftest import make_db
 
 BOT_ID = 42
 
@@ -40,9 +41,11 @@ class MockSession(BaseSession):
         if name == "GetMe":
             return TgUser(id=BOT_ID, is_bot=True, first_name="Bolta", username="bolta_test_bot")
         if name == "SendMediaGroup":
-            return [self._msg(method.chat_id) for _ in method.media]
+            return [self._msg(method.chat_id).as_(bot) for _ in method.media]
+        if name == "GetFile":
+            return File(file_id=method.file_id, file_unique_id="u", file_path="voice/file.oga")
         if name.startswith("Send") or name.startswith("Edit"):
-            return self._msg(getattr(method, "chat_id", 0) or 0, getattr(method, "text", None))
+            return self._msg(getattr(method, "chat_id", 0) or 0, getattr(method, "text", None)).as_(bot)
         return True
 
     async def close(self):
@@ -67,10 +70,11 @@ class Harness:
     def user(self, tg_id, name, username=None):
         return TgUser(id=tg_id, is_bot=False, first_name=name, username=username)
 
-    async def send(self, user: TgUser, text=None, photo=None, update_id=None):
+    async def send(self, user: TgUser, text=None, photo=None, update_id=None, voice=None):
         msg = Message(message_id=next(self._upd) + 500, date=datetime.now(UTC),
                       chat=Chat(id=user.id, type="private"), from_user=user, text=text,
                       photo=[PhotoSize(file_id=photo, file_unique_id=photo + "u", width=10, height=10)] if photo else None,
+                      voice=Voice(file_id=voice, file_unique_id=voice + "u", duration=4) if voice else None,
                       entities=None)
         upd = Update(update_id=update_id or next(self._upd), message=msg)
         await self.dp.feed_update(self.bot, upd)
@@ -100,8 +104,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def h(tmp_path_factory):
-    db = Database(f"sqlite+aiosqlite:///{tmp_path_factory.mktemp('bot') / 'bot.db'}")
-    await db.init()
+    db = await make_db(tmp_path_factory.mktemp("bot"))
     async with db.session() as s:
         await set_setting(s, "quiet_hours", None)
     yield Harness(db)
@@ -232,3 +235,148 @@ async def test_stats_and_settings_screens(h: Harness):
     assert "Сотрудники" in h.last_text(1000)
     await h.send(owner, "⏰ Просроченные")
     assert "Просроченные" in h.last_text(1000)
+
+
+# --- ИИ (OpenAI подменён) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    """Включить ИИ и подменить OpenAI: answers — очередь ответов chat_json, transcripts — расшифровок."""
+    from bolta.config import get_config
+    from bolta.services import ai as AI
+    from bolta.services import stt
+
+    monkeypatch.setattr(get_config(), "ai_disabled", False)
+    state = {"answers": [], "transcripts": [], "prompts": []}
+
+    async def fake_chat_json(system, user, name, schema):
+        state["prompts"].append(user)
+        return state["answers"].pop(0)
+
+    async def fake_transcribe(audio, filename="voice.ogg", prompt=""):
+        state["stt_prompt"] = prompt
+        return state["transcripts"].pop(0)
+
+    monkeypatch.setattr(AI, "chat_json", fake_chat_json)
+    monkeypatch.setattr(stt, "transcribe", fake_transcribe)
+    return state
+
+
+def intent(name, task=None, **kw):
+    base = {"intent": name, "task": task, "employee_id": None, "task_ref": None, "new_deadline_phrase": None,
+            "new_deadline_iso": None, "period_days": None, "reason": None, "clarification": None}
+    base.update(kw)
+    return base
+
+
+async def _uid(h, tg_id):
+    async with h.db.session() as s:
+        return (await s.scalar(select(User).where(User.tg_id == tg_id))).id
+
+
+async def test_voice_task_creation(h: Harness, ai):
+    owner = h.user(1000, "Шеф")
+    sab_id = await _uid(h, 5000)
+    ai["transcripts"].append("Сабине до завтра замерить шкаф, проверить стены и отправить мне фотографии")
+    ai["answers"].append(intent("create_task", {
+        "title": "Замер шкафа", "assignee_ids": [sab_id], "unresolved_assignees": [],
+        "deadline_phrase": "до завтра", "deadline_iso": None, "time_specified": False, "priority": None,
+        "category": "Замер", "checklist": ["замерить шкаф", "проверить стены"],
+        "result_criteria": "фотографии замера", "location": None}))
+    await h.send(owner, voice="VOICE1")
+    hub = h.last_text(1000)
+    assert "Распознал задачу" in hub and "Замер шкафа" in hub and "Сабина" in hub
+    assert "Время срока не названо" in hub
+    # имена сотрудников передаются в распознавание и в разбор
+    assert "Сабина" in ai["stt_prompt"] and f"id={sab_id}" in ai["prompts"][-1]
+    async with h.db.session() as s:
+        d = await s.scalar(select(Task).where(Task.status == TaskStatus.DRAFT).order_by(Task.id.desc()))
+        assert d.assignee_id == sab_id and d.category == "Замер" and "☐ проверить стены" in d.criteria
+        assert d.desired_deadline is not None and "замерить шкаф" in d.description
+        from bolta.services.tasks import draft_attachments
+        atts = await draft_attachments(s, d.id)
+        assert atts[0].kind == "voice" and atts[0].transcript.startswith("Сабине")
+    # ничего не отправлено без подтверждения
+    await h.press(owner, DraftCb(a="drop", id=d.id))
+
+
+async def test_ambiguous_assignee_asks(h: Harness, ai):
+    owner = h.user(1000, "Шеф")
+    ai["answers"].append(intent("create_task", {
+        "title": "Покраска фасадов", "assignee_ids": [], "unresolved_assignees": ["Рустам"],
+        "deadline_phrase": None, "deadline_iso": None, "time_specified": False, "priority": "urgent",
+        "category": None, "checklist": [], "result_criteria": None, "location": None}))
+    await h.send(owner, "Рустаму срочно покрасить фасады")
+    texts = h.session.texts(1000)
+    assert "Рустам" in texts[-2] and "Выберите ответственного" in texts[-1]
+    async with h.db.session() as s:
+        d = await s.scalar(select(Task).where(Task.status == TaskStatus.DRAFT).order_by(Task.id.desc()))
+        assert d.assignee_id is None and d.priority == "urgent"
+    await h.press(owner, DraftCb(a="drop", id=d.id))
+
+
+async def test_nl_commands(h: Harness, ai):
+    from datetime import timedelta
+
+    from bolta.domain.timeutil import utcnow
+    from bolta.services import tasks as T
+
+    owner = h.user(1000, "Шеф")
+    ai["answers"].append(intent("list_overdue"))
+    await h.send(owner, "Покажи просроченные задачи")
+    assert "Просроченные" in h.last_text(1000)
+
+    sab_id = await _uid(h, 5000)
+    ai["answers"].append(intent("employee_tasks", employee_id=sab_id))
+    await h.send(owner, "Какие задачи сейчас у Сабины?")
+    assert "Сабина" in h.last_text(1000)
+
+    # перенос срока: только после подтверждения кнопкой
+    async with h.db.session() as s:
+        me = await s.scalar(select(User).where(User.tg_id == 1000))
+        sab = await s.get(User, sab_id)
+        d = await T.create_draft(s, me, T.Content("Собрать шкаф-купе"))
+        d.title, d.assignee_id = "Сборка шкафа-купе", sab_id
+        await T.send_task(s, me, d.id)
+        await T.accept_with_deadline(s, sab, d.id, utcnow() + timedelta(days=1))
+        tid = d.id
+    ai["answers"].append(intent("reschedule", task_ref="шкафу", new_deadline_phrase="послезавтра 12:00"))
+    await h.send(owner, "Перенеси задачу по шкафу на послезавтра 12:00")
+    assert "Перенести срок" in h.last_text(1000)
+    async with h.db.session() as s:
+        old = (await s.get(Task, tid)).deadline
+    confirm = [c for c in h.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == 1000][-1]
+    ok = confirm.reply_markup.inline_keyboard[0][0].callback_data
+    await h.dp.feed_update(h.bot, Update(update_id=9100, callback_query=CallbackQuery(
+        id="r1", from_user=owner, chat_instance="ci", data=ok,
+        message=Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=1000, type="private"), text="c"))))
+    async with h.db.session() as s:
+        new = (await s.get(Task, tid)).deadline
+    assert new != old and new.astimezone(ZoneInfo("Asia/Tashkent")).hour == 12
+
+
+async def test_voice_deadline_and_ai_failure(h: Harness, ai, monkeypatch):
+    from bolta.services import ai as AI
+    from bolta.services.openai_http import AIError
+
+    sabina = h.user(5000, "Сабина", "sabina_new")
+    owner = h.user(1000, "Шеф")
+    async with h.db.session() as s:
+        tid = await s.scalar(select(Task.id).where(Task.title == "Сборка шкафа-купе"))
+    # голосом в поле ручного ввода срока
+    await h.press(sabina, TaskCb(a="extend", id=tid))
+    await h.press(sabina, DlCb(ctx="ext", id=tid, a="manual"))
+    ai["transcripts"].append("через неделю в 10:00")
+    await h.send(sabina, voice="VOICE2")
+    texts = h.session.texts(5000)
+    assert any("Распознано" in t for t in texts[-3:]) and "Подтвердить" in texts[-1]
+
+    # ИИ недоступен → сообщение руководителя всё равно становится черновиком
+    async def broken(*a, **kw):
+        raise AIError("timeout")
+
+    monkeypatch.setattr(AI, "chat_json", broken)
+    await h.send(owner, "Купить фурнитуру для кухни")
+    assert "Готово" in h.last_text(1000) or "Добавьте материалы" in h.last_text(1000)
+    await h.press(owner, TaskCb(a="c_cancel", id=0))

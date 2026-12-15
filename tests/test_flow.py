@@ -1,6 +1,7 @@
 """Сквозной процесс «постановка → принятие → срок → выполнение → доказательства → проверка → приёмка»."""
 from __future__ import annotations
 
+from datetime import UTC as UTC_
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -273,3 +274,39 @@ async def test_employee_cannot_create_or_manage(db, people):
     with pytest.raises(AccessDenied):
         async with db.session() as s:
             await T.cancel_task(s, aziz, tid, "x")
+
+
+async def test_weekly_report_with_ai(db, people, monkeypatch):
+    from bolta.config import get_config
+    from bolta.scheduler import daily_report, weekly_report
+    from bolta.services import ai as AI
+
+    admin, aziz = people["admin"], people["aziz"]
+    tid = await make_task(db, admin, aziz)
+    async with db.session() as s:
+        await T.accept_with_deadline(s, aziz, tid, utcnow() + timedelta(hours=10))
+    async with db.session() as s:
+        await T.submit(s, aziz, tid, T.Content("", [PHOTO]))
+    async with db.session() as s:
+        await T.return_work(s, admin, tid, "Не закреплены петли")
+
+    seen = {}
+
+    async def fake_summarize(report):
+        seen["report"] = report
+        return "• Петли — повторяющееся замечание"
+
+    monkeypatch.setattr(get_config(), "ai_disabled", False)
+    monkeypatch.setattr(AI, "summarize", fake_summarize)
+    tz = ZoneInfo("Asia/Tashkent")
+    monday = datetime(2026, 12, 21, 9, 30, tzinfo=tz)  # понедельник после 09:00
+    async with db.session() as s:
+        assert await weekly_report(s, monday.astimezone(UTC_)) is True
+    async with db.session() as s:
+        assert await weekly_report(s, monday.astimezone(UTC_)) is False  # один раз в неделю
+    note = (await notifications_for(db, admin))[-1].text
+    assert "Недельный отчёт" in note and "Не закреплены петли" in note and "Выводы ИИ" in note
+    assert "<b>" not in seen["report"]  # в ИИ уходит текст без разметки
+
+    async with db.session() as s:
+        assert await daily_report(s, utcnow()) in (True, False)

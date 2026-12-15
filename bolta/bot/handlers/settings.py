@@ -10,6 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select
 
 from bolta.bot.base import ask_input, on_input, safe_edit
+from bolta.config import get_config
 from bolta.db.base import Database
 from bolta.db.models import User
 from bolta.domain import permissions as P
@@ -24,6 +25,7 @@ from bolta.ui.render import h
 router = Router(name="settings")
 
 OVERDUE_CYCLE = [0, 6, 12, 24, 48]
+WEEKDAYS_FULL = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 NAG_CYCLE = [0, 2, 4, 8, 24]
 TIME_RE = re.compile(r"^([01]?\d|2[0-3])[:.]([0-5]\d)$")
 
@@ -37,6 +39,13 @@ async def render(db: Database) -> tuple[str, object]:
         st = await get_all(s)
         tz = await get_timezone_name(s)
     rem = ", ".join(lbl for k, lbl in REMINDER_LABELS.items() if st["reminders"].get(k)) or "выключены"
+    if get_config().ai_disabled:
+        ai_line = "выключен на сервере (AI_DISABLED)"
+    elif st["ai_enabled"]:
+        ai_line = "включён — голосовые, тексты команд и данные для сводок передаются в OpenAI" + (
+            "; выводы в отчётах" if st["ai_summaries"] else "")
+    else:
+        ai_line = "выключен"
     q = st.get("quiet_hours")
     quiet = f"{q['start']}–{q['end']}" if q else "нет"
     text = (
@@ -51,7 +60,9 @@ async def render(db: Database) -> tuple[str, object]:
         f"📷 Фото/видео при сдаче не обязательно для: {h(', '.join(st['media_optional_categories']) or '—')}\n"
         f"✅ Принимает результат: {'автор задачи' if st['review_policy'] == 'author' else 'любой администратор'}"
         " (+ админы с правом «Принимать любые задачи»)\n"
-        f"☀️ Ежедневная сводка: {st['daily_report_time'] or 'выкл.'}"
+        f"☀️ Ежедневная сводка: {st['daily_report_time'] or 'выкл.'}\n"
+        f"📅 Недельный отчёт: {WEEKDAYS_FULL[st['weekly_report_day']] if st['weekly_report_day'] is not None else 'выкл.'}\n"
+        f"🤖 ИИ (OpenAI): {ai_line}"
     )
     b = InlineKeyboardBuilder()
     b.button(text="🌍 Часовой пояс", callback_data=SetCb(a="tz"))
@@ -65,8 +76,11 @@ async def render(db: Database) -> tuple[str, object]:
     b.button(text="📷 Обязательность фото/видео", callback_data=SetCb(a="media"))
     b.button(text="✅ Кто принимает результат", callback_data=SetCb(a="policy"))
     b.button(text="☀️ Ежедневная сводка", callback_data=SetCb(a="report"))
+    b.button(text="📅 День недельного отчёта", callback_data=SetCb(a="weekly"))
+    b.button(text=("✅ " if st["ai_enabled"] else "▫️ ") + "ИИ (OpenAI)", callback_data=SetCb(a="ai"))
+    b.button(text=("✅ " if st["ai_summaries"] else "▫️ ") + "Выводы ИИ в отчётах", callback_data=SetCb(a="ai_sum"))
     b.button(text="🛡 Администраторы", callback_data=SetCb(a="admins"))
-    b.adjust(1, 3, 1, 1, 1, 1, 2, 1, 1, 1)
+    b.adjust(1, 3, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1)
     return text, b.as_markup()
 
 
@@ -98,6 +112,13 @@ async def on_setting(cb: CallbackQuery, callback_data: SetCb, state: FSMContext,
             changed = ("notify_admin_overdue", not st["notify_admin_overdue"])
         elif a == "nag":
             changed = ("accept_nag_hours", _cycle(NAG_CYCLE, st["accept_nag_hours"]))
+        elif a == "ai":
+            changed = ("ai_enabled", not st["ai_enabled"])
+        elif a == "ai_sum":
+            changed = ("ai_summaries", not st["ai_summaries"])
+        elif a == "weekly":
+            cur = st["weekly_report_day"]
+            changed = ("weekly_report_day", None if cur == 6 else 0 if cur is None else cur + 1)
         elif a == "policy":
             changed = ("review_policy", "any_admin" if st["review_policy"] == "author" else "author")
         elif a == "media_t":

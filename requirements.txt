@@ -4,3 +4,4 @@ aiosqlite>=0.20
 asyncpg>=0.29
 pydantic-settings>=2.2
 openpyxl>=3.1
+alembic>=1.13

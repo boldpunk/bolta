@@ -98,3 +98,29 @@ async def admin_counters(session: AsyncSession, user: User) -> dict[str, int]:
         stmt = build(scope, user)
         result[scope] = await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
     return result
+
+
+async def find_tasks(session: AsyncSession, user: User, ref: str, limit: int = 6) -> list[Task]:
+    """Найти задачу по номеру («123», «BOL-000123») или словам из названия среди видимых пользователю."""
+    ref = (ref or "").strip()
+    digits = "".join(ch for ch in ref if ch.isdigit())
+    if digits and (ref.isdigit() or ref.upper().startswith("BOL")):
+        task = await session.get(Task, int(digits))
+        if task and task.status != TaskStatus.DRAFT and (P.has_perm(user, Perm.VIEW_ALL) or task.author_id == user.id
+                                                         or task.assignee_id == user.id):
+            return [task]
+        return []
+    words = [w for w in ref.lower().replace("ё", "е").split() if len(w) >= 3]
+    if not words:
+        return []
+    stmt = build("active", user) if P.is_admin(user) else build("my", user)
+    candidates = (await session.scalars(stmt)).unique().all()
+
+    def score(t: Task) -> int:
+        title = t.title.lower().replace("ё", "е")
+        # совпадение по основе слова: «шкафу» ~ «шкаф»
+        return sum(1 for w in words if w[: max(3, len(w) - 2)] in title)
+
+    scored = sorted(((score(t), t) for t in candidates), key=lambda x: -x[0])
+    best = scored[0][0] if scored else 0
+    return [t for sc, t in scored if sc == best and sc > 0][:limit]

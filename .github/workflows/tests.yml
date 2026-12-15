@@ -1,0 +1,53 @@
+name: Тесты
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bolta_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/bolta_test
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/bolta_migrations
+      PGPASSWORD: postgres
+      AI_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Зависимости
+        run: pip install -r requirements-dev.txt ruff
+      - name: Проверка кода (ruff)
+        run: ruff check .
+      - name: Миграции применяются и совпадают с моделями
+        run: |
+          psql postgresql://postgres@localhost:5432/postgres -c "CREATE DATABASE bolta_migrations"
+          alembic upgrade head
+          alembic check
+          alembic downgrade base
+          alembic upgrade head
+      - name: Тесты (PostgreSQL)
+        run: python -m pytest -q
+      - name: Тесты (SQLite)
+        run: TEST_DATABASE_URL= python -m pytest -q

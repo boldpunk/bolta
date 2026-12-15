@@ -11,6 +11,7 @@ from bolta.db.models import User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import UserStatus
 from bolta.services import users as U
+from bolta.services.settings import ai_on
 from bolta.ui import keyboards as K
 from bolta.ui.callbacks import TaskCb
 from bolta.ui.render import h
@@ -19,7 +20,9 @@ router = Router(name="common")
 
 HELP_ADMIN = """<b>Bolta — как работать</b>
 
-<b>Создать задачу:</b> нажмите «➕ Создать задачу» или просто отправьте/перешлите боту сообщение, фото, видео, кружок, голосовое или файл — бот предложит сделать из него задачу. Можно отправить несколько сообщений подряд, затем нажать «Готово».
+<b>Создать задачу:</b> скажите или напишите боту, например: «Азизу до завтра собрать тумбу, проверить направляющие и прислать фото» — ИИ заполнит название, исполнителя, срок и чек-лист, вы проверите и нажмёте «Отправить». Можно также переслать сообщение, фото, видео, кружок или файл, или нажать «➕ Создать задачу».
+
+<b>Команды словами:</b> «Покажи просроченные», «Какие задачи у Азиза?», «Перенеси задачу по шкафу на завтра», «Сколько задач за месяц выполнил каждый?». Изменения выполняются только после вашего подтверждения.
 
 В предпросмотре выберите исполнителя, приоритет, категорию, срок и нажмите «🚀 Отправить задачу».
 
@@ -34,7 +37,11 @@ HELP_EMPLOYEE = """<b>Bolta — как работать</b>
 3. Когда готово — «📤 Отправить на проверку»: приложите фото/видео результата и подтвердите отправку.
 4. Задача считается выполненной после приёмки руководителем.
 
+Комментарии, отчёты и сроки можно отправлять голосовыми — бот их расшифрует.
 Бот напомнит о сроке за 24 часа. /menu — меню, /cancel — отменить текущее действие."""
+
+AI_NOTICE = ("\n\n<i>Голосовые сообщения и текстовые команды обрабатываются сервисом OpenAI "
+             "для расшифровки и разбора.</i>")
 
 
 @router.message(CommandStart())
@@ -70,11 +77,13 @@ async def start(message: Message, command: CommandObject, db: Database, state: F
 
 @router.message(Command("help"))
 @router.message(F.text == K.BTN_HELP)
-async def help_(message: Message, me: User | None) -> None:
+async def help_(message: Message, me: User | None, db: Database) -> None:
     if not P.is_active(me):
         await message.answer("Нажмите /start, чтобы запросить доступ.")
         return
-    await message.answer(HELP_ADMIN if P.is_admin(me) else HELP_EMPLOYEE, reply_markup=K.menu_for(me))
+    async with db.session() as s:
+        notice = AI_NOTICE if await ai_on(s) else ""
+    await message.answer((HELP_ADMIN if P.is_admin(me) else HELP_EMPLOYEE) + notice, reply_markup=K.menu_for(me))
 
 
 @router.message(Command("menu"))
