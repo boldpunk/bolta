@@ -31,6 +31,7 @@ BTN_MY_REWORK = "↩️ На доработке"
 BTN_MY_DONE = "✅ Выполненные"
 BTN_MY_STATS = "📈 Моя статистика"
 BTN_HELP = "❓ Помощь"
+BTN_MEMO = "📘 Памятка"
 BTN_CANCEL = "✖️ Отмена"
 
 
@@ -49,14 +50,13 @@ def admin_menu(user: User) -> ReplyKeyboardMarkup:
     last = [BTN_MY]
     if P.has_perm(user, Perm.SETTINGS):
         last.append(BTN_SETTINGS)
-    last.append(BTN_HELP)
-    rows.append(last)
+    rows += [last, [BTN_MEMO, BTN_HELP]]
     return _reply(rows)
 
 
 def employee_menu() -> ReplyKeyboardMarkup:
     return _reply(
-        [[BTN_MY, BTN_MY_ACTIVE], [BTN_MY_ACTION, BTN_MY_REWORK], [BTN_MY_DONE, BTN_MY_STATS], [BTN_HELP]]
+        [[BTN_MY, BTN_MY_ACTIVE], [BTN_MY_ACTION, BTN_MY_REWORK], [BTN_MY_DONE, BTN_MY_STATS], [BTN_MEMO, BTN_HELP]]
     )
 
 

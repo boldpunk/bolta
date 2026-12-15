@@ -7,11 +7,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bolta.bot.sender import send_asset
 from bolta.db.base import Database
 from bolta.db.models import User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import UserStatus
-from bolta.i18n import LANG_NAMES, _, norm, set_lang, variants
+from bolta.i18n import LANG_NAMES, _, get_lang, norm, set_lang, variants
 from bolta.services import users as U
 from bolta.services.settings import ai_on
 from bolta.ui import keyboards as K
@@ -138,6 +139,19 @@ async def help_(message: Message, me: User | None, db: Database) -> None:
         notice = _(AI_NOTICE) if await ai_on(s) else ""
     await message.answer(_(HELP_ADMIN if P.is_admin(me) else HELP_EMPLOYEE) + notice, reply_markup=K.menu_for(me))
     await message.answer(_("🌐 Язык интерфейса — /lang"), reply_markup=lang_kb())
+
+
+MEMO_CAPTION = "📘 <b>Памятка сотрудника</b> — как работать с задачами в Bolta. Ниже — PDF для печати."
+
+
+@router.message(Command("memo"))
+@router.message(F.text.in_(variants(K.BTN_MEMO)))
+async def memo(message: Message, me: User | None) -> None:
+    """Памятка на языке пользователя: картинка для чтения в Telegram и PDF для печати."""
+    name = f"memo/Bolta-pamyatka-{get_lang()}"
+    kb = K.menu_for(me) if P.is_active(me) else None
+    await send_asset(message.bot, message.chat.id, "photo", f"{name}.png", caption=_(MEMO_CAPTION), reply_markup=kb)
+    await send_asset(message.bot, message.chat.id, "document", f"{name}.pdf")
 
 
 @router.message(Command("menu"))

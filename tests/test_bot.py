@@ -523,3 +523,25 @@ async def test_voice_deadline_and_ai_failure(h: Harness, ai, monkeypatch):
     await h.send(owner, "Купить фурнитуру для кухни")
     assert "Готово" in h.last_text(1000) or "Добавьте материалы" in h.last_text(1000)
     await h.press(owner, TaskCb(a="c_cancel", id=0))
+
+
+async def test_memo_button(h: Harness):
+    """Кнопка «📘 Памятка»: картинка и PDF на языке пользователя; повторно — уже по file_id."""
+    owner = h.user(1000, "Шеф")
+    await h.send(owner, "/start")
+    await h.press(owner, LangCb(lang="ru", then="start"))
+    menu = [c for c in h.session.calls if getattr(c, "reply_markup", None) is not None and hasattr(c.reply_markup, "keyboard")][-1]
+    assert any(b.text == "📘 Памятка" for row in menu.reply_markup.keyboard for b in row)
+    h.session.calls.clear()
+    await h.send(owner, "📘 Памятка")
+    calls = [c for c in h.session.calls if type(c).__name__ in ("SendPhoto", "SendDocument")]
+    assert [type(c).__name__ for c in calls] == ["SendPhoto", "SendDocument"]
+    assert calls[0].photo.path.name == "Bolta-pamyatka-ru.png" and calls[0].photo.path.exists()
+    assert calls[1].document.path.name == "Bolta-pamyatka-ru.pdf" and calls[1].document.path.exists()
+    assert "Памятка сотрудника" in calls[0].caption
+
+    await h.press(owner, LangCb(lang="uz"))
+    h.session.calls.clear()
+    await h.send(owner, "📘 Eslatma")
+    photo = [c for c in h.session.calls if type(c).__name__ == "SendPhoto"][0]
+    assert photo.photo.path.name == "Bolta-pamyatka-uz.png" and "Xodim uchun eslatma" in photo.caption

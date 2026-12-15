@@ -57,6 +57,7 @@ async def main() -> None:
                     BotCommand(command="new", description=_("Создать задачу")),
                     BotCommand(command="cancel", description=_("Отменить текущее действие")),
                     BotCommand(command="lang", description=_("Язык / Til")),
+                    BotCommand(command="memo", description=_("Памятка сотрудника")),
                     BotCommand(command="help", description=_("Помощь")),
                 ], language_code=None if lang == "ru" else lang)
     except Exception as e:  # noqa: BLE001 — меню команд не критично, polling сам переподключается
