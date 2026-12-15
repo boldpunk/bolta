@@ -60,6 +60,8 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     perms: Mapped[list[Any]] = mapped_column(JSON, default=list)
     timezone: Mapped[str | None] = mapped_column(String(64))
+    # Язык интерфейса: ru / uz; None — ещё не выбран (спросим при /start)
+    lang: Mapped[str | None] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(default=_now)
     activated_at: Mapped[datetime | None]
     activated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

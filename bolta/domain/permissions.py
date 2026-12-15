@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from bolta.db.models import Task, User
 from bolta.domain.statuses import Perm, Role, UserStatus
+from bolta.i18n import _
 
 
 class AccessDenied(Exception):
-    def __init__(self, message: str = "Недостаточно прав для этого действия."):
+    def __init__(self, message: str = _("Недостаточно прав для этого действия.")):
         super().__init__(message)
         self.message = message
 
@@ -81,6 +82,6 @@ def is_member(user: User, task: Task) -> bool:
     return is_active(user) and (task.assignee_id == user.id or user.id in task.participant_ids)
 
 
-def require(condition: bool, message: str = "Недостаточно прав для этого действия.") -> None:
+def require(condition: bool, message: str = _("Недостаточно прав для этого действия.")) -> None:
     if not condition:
         raise AccessDenied(message)

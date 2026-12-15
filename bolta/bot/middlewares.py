@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from bolta.db.base import Database
 from bolta.db.models import FsmRecord, ProcessedUpdate
+from bolta.i18n import guess_lang, reset_lang, set_lang
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +82,12 @@ class DbMiddleware(BaseMiddleware):
                 if user is not None:
                     await sync_profile(user, tg)  # смена username не влияет на привязку
         data["me"] = user
-        return await handler(event, data)
+        # язык ответа: выбранный пользователем, иначе — по языку Telegram
+        token = set_lang(user.lang if user is not None and user.lang else guess_lang(getattr(tg, "language_code", None)))
+        try:
+            return await handler(event, data)
+        finally:
+            reset_lang(token)
 
 
 class SqlStorage(BaseStorage):

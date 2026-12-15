@@ -17,6 +17,7 @@ from bolta.db.base import Database
 from bolta.db.models import User
 from bolta.domain import permissions as P
 from bolta.domain.permissions import AccessDenied
+from bolta.i18n import _
 from bolta.services.tasks import TaskError
 
 log = logging.getLogger(__name__)
@@ -95,14 +96,14 @@ def extract(message: Message) -> tuple[str | None, dict[str, Any] | None]:
         d = message.document
         ext = (d.file_name or "").rsplit(".", 1)[-1].lower() if d.file_name and "." in d.file_name else ""
         if ext in cfg.blocked_extensions:
-            raise UnsupportedContent(f"Файлы .{ext} не принимаются.")
+            raise UnsupportedContent(_("Файлы .{0} не принимаются.", ext))
         if d.file_size and d.file_size > cfg.max_file_size:
-            raise UnsupportedContent("Файл слишком большой.")
+            raise UnsupportedContent(_("Файл слишком большой."))
         att = {"kind": "document", "file_id": d.file_id, "file_unique_id": d.file_unique_id, "file_size": d.file_size,
                "mime_type": d.mime_type, "file_name": d.file_name}
     elif not text:
-        raise UnsupportedContent("Этот тип сообщения не поддерживается. Отправьте текст, фото, видео, кружок, "
-                                 "голосовое, аудио или файл.")
+        raise UnsupportedContent(_("Этот тип сообщения не поддерживается. Отправьте текст, фото, видео, кружок, "
+                                 "голосовое, аудио или файл."))
     # Подпись к медиа идёт в общий текст (описание / комментарий), а не дублируется на вложении
     return text, att
 
@@ -139,14 +140,14 @@ class AccessMiddleware(BaseMiddleware):
     async def __call__(self, handler, event: TelegramObject, data: dict[str, Any]) -> Any:
         me: User | None = data.get("me")
         if not P.is_active(me):
-            await _reply(event, "Доступ не активирован. Нажмите /start, чтобы отправить запрос администратору.")
+            await _reply(event, _("Доступ не активирован. Нажмите /start, чтобы отправить запрос администратору."))
             return None
         try:
             return await handler(event, data)
         except (TaskError, AccessDenied) as e:
             await _reply(event, f"⚠️ {e.message}")
         except StaleDataError:
-            await _reply(event, "⚠️ Задачу только что изменил другой пользователь. Откройте карточку заново.")
+            await _reply(event, _("⚠️ Задачу только что изменил другой пользователь. Откройте карточку заново."))
         except UnsupportedContent as e:
             await _reply(event, f"⚠️ {e}")
         return None

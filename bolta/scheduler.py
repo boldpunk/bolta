@@ -23,6 +23,7 @@ from bolta.db.base import Database
 from bolta.db.models import Notification, ProcessedUpdate, Reminder, Task, User
 from bolta.domain.statuses import WORKING_STATUSES, Role, TaskStatus, UserStatus, task_code
 from bolta.domain.timeutil import fmt_dt, get_tz, in_quiet_hours, to_local, utcnow
+from bolta.i18n import _, set_lang, use_lang
 from bolta.services import ai as AI
 from bolta.services import queries as Q
 from bolta.services import reminders as R
@@ -136,15 +137,18 @@ async def process_reminders(session: AsyncSession, now: datetime | None = None) 
         if r.kind == "accept":
             n_sent = await session.scalar(select(func.count(Reminder.id)).where(
                 Reminder.task_id == task.id, Reminder.kind == "accept", Reminder.sent_at.is_not(None)))
-            await T.notify_card(session, task, assignee,
-                                "⏳ Напоминание: задача ожидает принятия. Примите её и укажите срок.")
+            with use_lang(assignee):
+                await T.notify_card(session, task, assignee,
+                                    _("⏳ Напоминание: задача ожидает принятия. Примите её и укажите срок."))
             if n_sent < (settings.get("accept_nag_max") or 0):
                 await R.schedule_accept_nag(session, task, now)
         elif r.kind == "overdue":
-            await T.notify_card(session, task, assignee, "⏰ Задача просрочена. Сообщите о ходе работы или отправьте результат.")
+            with use_lang(assignee):
+                await T.notify_card(session, task, assignee, _("⏰ Задача просрочена. Сообщите о ходе работы или отправьте результат."))
             await R.schedule_overdue_repeat(session, task, now)
         else:
-            await T.notify_card(session, task, assignee, f"🔔 Напоминание: до дедлайна {REMINDER_LABELS[r.kind]}")
+            with use_lang(assignee):
+                await T.notify_card(session, task, assignee, _("🔔 Напоминание: до дедлайна {0}", _(REMINDER_LABELS[r.kind])))
     return fired
 
 
@@ -160,14 +164,15 @@ async def process_overdue(session: AsyncSession, now: datetime | None = None) ->
         task.was_overdue = True
         await session.flush()
         log_event(session, "overdue", task=task, deadline=task.deadline)
-        await T.notify_card(session, task, task.assignee, "⏰ Наступил дедлайн — задача просрочена.")
+        with use_lang(task.assignee):
+            await T.notify_card(session, task, task.assignee, _("⏰ Наступил дедлайн — задача просрочена."))
         if notify_admin:
             for adm in await T.task_admins(session, task):
                 atz = await T.tz_for(session, adm)
-                enqueue(session, adm,
-                        f"⏰ <b>{task_code(task.id)} · {h(task.title)}</b>\nПросрочена. Исполнитель: "
-                        f"{h(task.assignee.name if task.assignee else '—')}, срок был {fmt_dt(task.deadline, atz)}.",
-                        K.open_task_kb(task.id))
+                with use_lang(adm):
+                    enqueue(session, adm,
+                            _("⏰ <b>{0} · {1}</b>\nПросрочена. Исполнитель: {2}, срок был {3}.", task_code(task.id), h(task.title), h(task.assignee.name if task.assignee else '—'), fmt_dt(task.deadline, atz)),
+                            K.open_task_kb(task.id))
         await R.schedule_overdue_repeat(session, task, now)
     return len(tasks)
 
@@ -188,34 +193,37 @@ async def daily_report(session: AsyncSession, now: datetime | None = None) -> bo
         select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]))
     )).all()
     for adm in admins:
+        set_lang(adm.lang)  # сводка — на языке получателя
         c = await Q.admin_counters(session, adm)
         if not any(c.values()):
             continue
-        overdue, _ = await Q.page(session, "overdue", adm, 0, 5)
+        overdue, _total = await Q.page(session, "overdue", adm, 0, 5)
         lines = [
-            f"☀️ <b>Сводка на {loc:%d.%m}</b>",
-            f"🔧 Активных: {c['active']}",
-            f"⏰ Просрочено: {c['overdue']}",
-            f"🔍 Ждут вашей проверки: {c['review']}",
-            f"📨 Ждут принятия сотрудником: {c['pending']}",
+            _("☀️ <b>Сводка на {0:%d.%m}</b>", loc),
+            _("🔧 Активных: {0}", c['active']),
+            _("⏰ Просрочено: {0}", c['overdue']),
+            _("🔍 Ждут вашей проверки: {0}", c['review']),
+            _("📨 Ждут принятия сотрудником: {0}", c['pending']),
         ]
         if c["rejected"]:
-            lines.append(f"✋ Отклонены, нужно решение: {c['rejected']}")
+            lines.append(_("✋ Отклонены, нужно решение: {0}", c['rejected']))
         atz = await T.tz_for(session, adm)
         if overdue:
-            lines.append("\n<b>Просроченные:</b>")
+            lines.append(_("\n<b>Просроченные:</b>"))
             lines += [f"• {h(task_line(t, atz))}" for t in overdue]
         soon = await _due_soon(session, adm, now)
         if soon:
-            lines.append("\n<b>Срок в ближайшие 24 часа:</b>")
+            lines.append(_("\n<b>Срок в ближайшие 24 часа:</b>"))
             lines += [f"• {h(task_line(t, atz))}" for t in soon]
         lines.append(await ai_comment(session, "\n".join(lines)))
-        enqueue(session, adm, "\n".join(x for x in lines if x)[:4000])
+        with use_lang(adm):
+            enqueue(session, adm, "\n".join(x for x in lines if x)[:4000])
+    set_lang(None)
     return True
 
 
 async def _due_soon(session: AsyncSession, adm: User, now: datetime) -> list[Task]:
-    items, _ = await Q.page(session, "active", adm, 0, 50)
+    items, _total = await Q.page(session, "active", adm, 0, 50)
     return [t for t in items if t.status in WORKING_STATUSES and t.deadline
             and now <= t.deadline <= now + timedelta(hours=24)][:8]
 
@@ -233,7 +241,7 @@ async def ai_comment(session: AsyncSession, report: str) -> str:
     except Exception as e:  # noqa: BLE001
         log.warning("AI summary failed: %s", e)
         return ""
-    return f"\n🤖 <b>Выводы ИИ</b>\n{h(text)}" if text else ""
+    return _("\n🤖 <b>Выводы ИИ</b>\n{0}", h(text)) if text else ""
 
 
 async def weekly_report(session: AsyncSession, now: datetime | None = None) -> bool:
@@ -256,21 +264,24 @@ async def weekly_report(session: AsyncSession, now: datetime | None = None) -> b
         select(User).where(User.status == UserStatus.ACTIVE, User.role == Role.OWNER)
     )).all()
     for adm in admins:
+        set_lang(adm.lang)  # сводка — на языке получателя
         tasks, subs = await S.load(session, adm, since)
         if not tasks:
             continue
         m = S.compute(tasks, subs)
-        parts = [S.dashboard_text(m, f"📅 Недельный отчёт ({to_local(since, tz):%d.%m}–{loc:%d.%m})")]
+        parts = [S.dashboard_text(m, _("📅 Недельный отчёт ({0:%d.%m}–{1:%d.%m})", to_local(since, tz), loc))]
         rows = S.by_employee(tasks, subs)
         if rows:
-            parts.append("<b>По сотрудникам</b>\n" + "\n\n".join(S.employee_text(em, h(u.name)) for u, em in rows))
+            parts.append(_("<b>По сотрудникам</b>\n") + "\n\n".join(S.employee_text(em, h(u.name)) for u, em in rows))
         notes = [f"• {h(t.title)}: {h(sb.decision_note)}" for t in tasks for sb in subs.get(t.id, [])
                  if sb.decision == "returned" and sb.decision_note and sb.decided_at and sb.decided_at >= since]
         if notes:
-            parts.append("<b>Замечания при возвратах</b>\n" + "\n".join(notes[:15]))
+            parts.append(_("<b>Замечания при возвратах</b>\n") + "\n".join(notes[:15]))
         text = "\n\n".join(parts)
         text += await ai_comment(session, text)
-        enqueue(session, adm, text[:4000])
+        with use_lang(adm):
+            enqueue(session, adm, text[:4000])
+    set_lang(None)
     return True
 
 

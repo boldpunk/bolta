@@ -19,7 +19,7 @@ from bolta.db.models import Task, User
 from bolta.domain.statuses import TaskStatus, UserStatus
 from bolta.scheduler import deliver_pending
 from bolta.services.settings import set_setting
-from bolta.ui.callbacks import DlCb, DraftCb, TaskCb, UserCb
+from bolta.ui.callbacks import DlCb, DraftCb, LangCb, TaskCb, UserCb
 from tests.conftest import make_db
 
 BOT_ID = 42
@@ -121,10 +121,13 @@ async def test_end_to_end(h: Harness):
     sabina = h.user(5000, "Сабина", "sabina")
 
     await h.send(owner, "/start")
+    assert "Выберите язык" in h.last_text(1000)  # первый вход — выбор языка
+    await h.press(owner, LangCb(lang="ru", then="start"))
     assert "Здравствуйте" in h.last_text(1000)
 
     # регистрация сотрудника
     await h.send(sabina, "/start")
+    await h.press(sabina, LangCb(lang="ru", then="start"))
     assert "отправлен администратору" in h.last_text(5000)
     await h.flush_outbox()
     assert "Запрос на доступ" in h.last_text(1000)
@@ -280,6 +283,62 @@ async def test_rename_and_give_task_from_card(h: Harness):
     async with h.db.session() as s:
         (await s.get(User, sab_id)).display_name = "Сабина — замеры"
         (await s.get(User, owner_id)).display_name = "Шеф"
+
+
+async def test_uzbek_interface(h: Harness):
+    """Сотрудник выбирает узбекский: меню, кнопки и уведомления — по-узбекски, у руководителя — по-русски."""
+    owner = h.user(1000, "Шеф")
+    bobur = h.user(7000, "Bobur", "bobur")
+    await h.send(bobur, "/start")
+    await h.press(bobur, LangCb(lang="uz", then="start"))
+    assert "Kirish so'rovingiz administratorga yuborildi" in h.last_text(7000)
+    await h.flush_outbox()
+    assert "Запрос на доступ" in h.last_text(1000)  # руководителю — на его языке
+    bob_id = await _uid(h, 7000)
+    await h.press(owner, UserCb(a="activate", id=bob_id))
+    await h.send(owner, "Бобур — доставка")
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_skip", id=0))
+    await h.press(owner, UserCb(a="act_role", id=0, x="employee"))
+    h.session.calls.clear()
+    await h.flush_outbox()
+    welcome = [c for c in h.session.calls if getattr(c, "chat_id", None) == 7000][-1]
+    assert "Kirish ochildi" in welcome.text
+    labels = [b.text for row in welcome.reply_markup.keyboard for b in row]
+    assert "📌 Mening vazifalarim" in labels
+
+    # кнопка меню на узбекском работает
+    await h.send(bobur, "📌 Mening vazifalarim")
+    assert "Mening vazifalarim" in h.last_text(7000)
+
+    # задача от русскоязычного руководителя приходит по-узбекски
+    await h.press(owner, UserCb(a="give", id=bob_id))
+    assert "Новая задача для" in h.last_text(1000)
+    await h.send(owner, "Отвезти фасады клиенту")
+    await h.press(owner, TaskCb(a="c_done", id=0))
+    async with h.db.session() as s:
+        d = await s.scalar(select(Task).where(Task.status == TaskStatus.DRAFT).order_by(Task.id.desc()))
+    await h.press(owner, DraftCb(a="send", id=d.id))
+    h.session.calls.clear()
+    await h.flush_outbox()
+    card = [c for c in h.session.calls if getattr(c, "chat_id", None) == 7000][-1]
+    assert "📨 Yangi vazifa" in card.text and "Qabul qilinishini kutmoqda" in card.text
+    buttons = [b.text for row in card.reply_markup.inline_keyboard for b in row]
+    assert "✅ Vazifani qabul qilish" in buttons
+
+    # сотрудник принимает задачу — подсказка и срок по-узбекски
+    await h.press(bobur, TaskCb(a="accept", id=d.id))
+    assert "Bajarish muddatini ko'rsating" in h.last_text(7000)
+    await h.send(bobur, "2 kun")
+    assert "Tasdiqlaysizmi?" in h.last_text(7000)
+    await h.press(bobur, DlCb(ctx="accept", id=d.id, a="cancel"))
+
+    # смена языка через /lang
+    await h.send(bobur, "/lang")
+    await h.press(bobur, LangCb(lang="ru"))
+    assert "Меню" in h.last_text(7000)
+    async with h.db.session() as s:
+        assert (await s.get(User, bob_id)).lang == "ru"
 
 
 async def test_duplicate_update_ignored(h: Harness):

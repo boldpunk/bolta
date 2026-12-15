@@ -19,6 +19,7 @@ from bolta.db.models import User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import TaskStatus, task_code
 from bolta.domain.timeutil import fmt_dt
+from bolta.i18n import _, variants
 from bolta.services import queries as Q
 from bolta.services import tasks as T
 from bolta.services import users as U
@@ -51,7 +52,7 @@ ADMIN_EXTRA_SCOPES = [("📨 Ждут принятия", "pending"), ("✋ От�
 async def render_card(db: Database, me: User, task_id: int) -> tuple[str, Any]:
     async with db.session() as s:
         task = await T.get_task(s, task_id)
-        P.require(P.can_view_task(me, task), "Задача вам недоступна.")
+        P.require(P.can_view_task(me, task), _("Задача вам недоступна."))
         tz = await T.tz_for(s, me)
         att, com = await T.counts(s, task.id)
         policy = await get_setting(s, "review_policy")
@@ -92,15 +93,14 @@ async def history(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: Us
         subs = await T.submissions(s, task.id)
         text = history_text(task, events, tz)
         if subs:
-            text += "\n\n<b>Версии результата:</b>"
-            labels = {"accepted": "принята", "returned": "возвращена", "materials_requested": "запрошены материалы"}
+            text += _("\n\n<b>Версии результата:</b>")
+            labels = {"accepted": _("принята"), "returned": _("возвращена"), "materials_requested": _("запрошены материалы")}
             for sb in subs:
-                text += (f"\n• v{sb.version} от {fmt_dt(sb.submitted_at, tz)} — "
-                         f"{labels.get(sb.decision, 'на проверке')}")
+                text += (_("\n• v{0} от {1} — {2}", sb.version, fmt_dt(sb.submitted_at, tz), labels.get(sb.decision, _('на проверке'))))
                 if sb.decision_note:
                     text += f": «{h(sb.decision_note[:150])}»"
     await cb.answer()
-    await cb.message.answer(text[:4000], reply_markup=K.open_task_kb(callback_data.id, "⬅️ К задаче"))
+    await cb.message.answer(text[:4000], reply_markup=K.open_task_kb(callback_data.id, _("⬅️ К задаче")))
 
 
 @router.callback_query(TaskCb.filter(F.a == "files"))
@@ -122,15 +122,15 @@ async def files(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: User
     await cb.answer()
     bot, chat = cb.bot, cb.message.chat.id
     if groups["task"]:
-        await cb.message.answer("📎 <b>Материалы задачи</b>")
+        await cb.message.answer(_("📎 <b>Материалы задачи</b>"))
         await send_media(bot, chat, [media_item(a) for a in groups["task"]])
     for sid, items in sorted(subs.items(), key=lambda kv: versions.get(kv[0], 0)):
-        await cb.message.answer(f"📤 <b>Результат, версия {versions.get(sid, '?')}</b>")
+        await cb.message.answer(_("📤 <b>Результат, версия {0}</b>", versions.get(sid, '?')))
         await send_media(bot, chat, [media_item(a) for a in items])
     if groups["comments"]:
-        await cb.message.answer("💬 <b>Вложения из комментариев и отчётов</b>")
+        await cb.message.answer(_("💬 <b>Вложения из комментариев и отчётов</b>"))
         await send_media(bot, chat, [media_item(a) for a in groups["comments"]])
-    await cb.message.answer("—", reply_markup=K.open_task_kb(callback_data.id, "⬅️ К задаче"))
+    await cb.message.answer("—", reply_markup=K.open_task_kb(callback_data.id, _("⬅️ К задаче")))
 
 
 # --- списки --------------------------------------------------------------------------
@@ -140,20 +140,20 @@ async def show_list(target: Message | CallbackQuery, db: Database, me: User, sco
     async with db.session() as s:
         items, total = await Q.page(s, scope, me, page, K.PAGE_SIZE, x)
         tz = await T.tz_for(s, me)
-        title = Q.SCOPE_TITLES.get(scope, "Задачи")
+        title = _(Q.SCOPE_TITLES[scope]) if scope in Q.SCOPE_TITLES else _("Задачи")
         if scope == "user":
             u = await s.get(User, int(x))
-            title = f"Задачи: {u.name}" if u else title
+            title = _("Задачи: {0}", u.name) if u else title
     text = f"<b>{title}</b> — {total}"
     if not total:
-        text += "\n\nЗадач нет."
+        text += _("\n\nЗадач нет.")
     elif total > K.PAGE_SIZE:
-        text += f"\nСтраница {page + 1} из {(total - 1) // K.PAGE_SIZE + 1}"
+        text += _("\nСтраница {0} из {1}", page + 1, (total - 1) // K.PAGE_SIZE + 1)
     markup = K.task_list_kb([(t.id, task_line(t, tz)) for t in items], scope, page, total, x)
     if P.is_admin(me) and not scope.startswith("my") and scope != "user":
         b = InlineKeyboardBuilder.from_markup(markup)
         b.row(*[
-            InlineKeyboardButton(text=label, callback_data=ListCb(scope=sc).pack())
+            InlineKeyboardButton(text=_(label), callback_data=ListCb(scope=sc).pack())
             for label, sc in ADMIN_EXTRA_SCOPES if sc != scope
         ])
         markup = b.as_markup()
@@ -163,10 +163,13 @@ async def show_list(target: Message | CallbackQuery, db: Database, me: User, sco
         await target.answer(text, reply_markup=markup)
 
 
-@router.message(F.text.in_(MENU_SCOPES.keys()))
+MENU_BY_TEXT = {v: scope for btn, scope in MENU_SCOPES.items() for v in variants(btn)}
+
+
+@router.message(F.text.in_(MENU_BY_TEXT.keys()))
 async def menu_list(message: Message, db: Database, me: User, state: FSMContext) -> None:
     await state.clear()
-    await show_list(message, db, me, MENU_SCOPES[message.text])
+    await show_list(message, db, me, MENU_BY_TEXT[message.text])
 
 
 @router.callback_query(ListCb.filter())
@@ -182,9 +185,9 @@ async def list_page(cb: CallbackQuery, callback_data: ListCb, db: Database, me: 
 async def accept(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db: Database, me: User) -> None:
     async with db.session() as s:
         task = await T.get_task(s, callback_data.id)
-        P.require(P.is_assignee(me, task), "Принять задачу может только назначенный исполнитель.")
+        P.require(P.is_assignee(me, task), _("Принять задачу может только назначенный исполнитель."))
         if task.status != TaskStatus.PENDING_ACCEPTANCE:
-            raise T.TaskError("Задача уже принята или изменена.")
+            raise T.TaskError(_("Задача уже принята или изменена."))
     await cb.answer()
     await show_picker(cb.message, db, me, "accept", callback_data.id, state)
 
@@ -195,7 +198,7 @@ async def reject(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db
         task = await T.get_task(s, callback_data.id)
         P.require(P.is_assignee(me, task))
     await cb.answer()
-    await ask_input(cb.message, state, "reject_reason", "✋ Напишите причину, по которой вы отклоняете задачу:",
+    await ask_input(cb.message, state, "reject_reason", _("✋ Напишите причину, по которой вы отклоняете задачу:"),
                     K.cancel_kb(), id=callback_data.id)
 
 
@@ -204,7 +207,7 @@ async def in_reject(message: Message, state: FSMContext, db: Database, me: User,
     async with db.session() as s:
         await T.reject_task(s, me, data["id"], text)
     await state.clear()
-    await message.answer("Задача отклонена. Постановщик получил вашу причину.")
+    await message.answer(_("Задача отклонена. Постановщик получил вашу причину."))
 
 
 @router.callback_query(TaskCb.filter(F.a == "progress"))
@@ -212,9 +215,9 @@ async def progress(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: U
     async with db.session() as s:
         await T.mark_progress(s, me, callback_data.id)
     b = InlineKeyboardBuilder()
-    b.button(text="📝 Добавить отчёт (фото/видео/текст)", callback_data=TaskCb(a="report", id=callback_data.id))
-    await cb.answer("Отмечено: работа продолжается")
-    await cb.message.answer("👍 Постановщик уведомлён. Можно приложить промежуточный отчёт:", reply_markup=b.as_markup())
+    b.button(text=_("📝 Добавить отчёт (фото/видео/текст)"), callback_data=TaskCb(a="report", id=callback_data.id))
+    await cb.answer(_("Отмечено: работа продолжается"))
+    await cb.message.answer(_("👍 Постановщик уведомлён. Можно приложить промежуточный отчёт:"), reply_markup=b.as_markup())
 
 
 @router.callback_query(TaskCb.filter(F.a == "extend"))
@@ -238,7 +241,7 @@ COLLECT_PROMPTS = {
 
 
 async def start_collect(cb: CallbackQuery, state: FSMContext, purpose: str, task_id: int, prompt: str,
-                        done_text: str = "✅ Готово", **extra: Any) -> None:
+                        done_text: str = _("✅ Готово"), **extra: Any) -> None:
     await state.set_state(Flow.collect)
     await state.set_data({"purpose": purpose, "id": task_id, "items": {"text": "", "attachments": []}, **extra})
     await cb.message.answer(prompt, reply_markup=K.collect_kb(done_text))
@@ -251,23 +254,23 @@ async def comment_start(cb: CallbackQuery, callback_data: TaskCb, state: FSMCont
         task = await T.get_task(s, callback_data.id)
         P.require(P.can_view_task(me, task))
         if task.status in (TaskStatus.DONE, TaskStatus.CANCELLED):
-            raise T.TaskError("Задача закрыта.")
+            raise T.TaskError(_("Задача закрыта."))
     await cb.answer()
     extra = {"to": int(callback_data.x)} if a == "answer" and callback_data.x else {}
-    await start_collect(cb, state, a, callback_data.id, COLLECT_PROMPTS[a],
-                        "📨 Отправить" if a in ("answer", "question") else "✅ Готово", **extra)
+    await start_collect(cb, state, a, callback_data.id, _(COLLECT_PROMPTS[a]),
+                        _("📨 Отправить") if a in ("answer", "question") else _("✅ Готово"), **extra)
 
 
 async def _finish_comment(cb: CallbackQuery, state: FSMContext, db: Database, me: User, data: dict, kind: str) -> None:
     content = T.Content.from_dict(data.get("items"))
     if content.empty:
-        await cb.answer("Сначала отправьте текст или материалы.", show_alert=True)
+        await cb.answer(_("Сначала отправьте текст или материалы."), show_alert=True)
         return
     async with db.session() as s:
         await T.add_comment(s, me, data["id"], content, kind=kind, to_user_id=data.get("to"))
     await state.clear()
-    await cb.answer("Отправлено")
-    await cb.message.answer("✅ Отправлено.", reply_markup=K.open_task_kb(data["id"], "⬅️ К задаче"))
+    await cb.answer(_("Отправлено"))
+    await cb.message.answer(_("✅ Отправлено."), reply_markup=K.open_task_kb(data["id"], _("⬅️ К задаче")))
 
 
 @on_collect_done("comment")
@@ -294,20 +297,20 @@ async def answer_done(cb, state, db, me, data):
 async def submit_start(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, db: Database, me: User) -> None:
     async with db.session() as s:
         task = await T.get_task(s, callback_data.id)
-        P.require(P.is_assignee(me, task), "Отправить на проверку может ответственный исполнитель.")
+        P.require(P.is_assignee(me, task), _("Отправить на проверку может ответственный исполнитель."))
         if task.status not in (TaskStatus.IN_PROGRESS, TaskStatus.REWORK):
-            raise T.TaskError("Сейчас задачу нельзя отправить на проверку.")
+            raise T.TaskError(_("Сейчас задачу нельзя отправить на проверку."))
         need_media = await T.media_required(s, task)
         crit = task.criteria
-    prompt = "📤 <b>Отправка на проверку</b>\n"
-    prompt += ("Для этой категории нужно минимум одно фото или видео результата. " if need_media
-               else "Опишите результат текстом или голосом. Фото, видео и файлы — по желанию. ")
-    prompt += "Можно несколько сообщений, альбомов и файлов.\n"
+    prompt = _("📤 <b>Отправка на проверку</b>\n")
+    prompt += (_("Для этой категории нужно минимум одно фото или видео результата. ") if need_media
+               else _("Опишите результат текстом или голосом. Фото, видео и файлы — по желанию. "))
+    prompt += _("Можно несколько сообщений, альбомов и файлов.\n")
     if crit:
-        prompt += f"\n✅ Критерии приёмки: {h(crit)}\n"
-    prompt += "\nКогда всё загружено, нажмите «Подтвердить отправку на проверку»."
+        prompt += _("\n✅ Критерии приёмки: {0}\n", h(crit))
+    prompt += _("\nКогда всё загружено, нажмите «Подтвердить отправку на проверку».")
     await cb.answer()
-    await start_collect(cb, state, "submit", callback_data.id, prompt, "📤 Подтвердить отправку на проверку")
+    await start_collect(cb, state, "submit", callback_data.id, prompt, _("📤 Подтвердить отправку на проверку"))
 
 
 @on_collect_done("submit")
@@ -317,9 +320,9 @@ async def submit_done(cb: CallbackQuery, state: FSMContext, db: Database, me: Us
         sub = await T.submit(s, me, data["id"], content)  # проверка обязательности медиа — внутри
         version = sub.version
     await state.clear()
-    await cb.answer("Отправлено на проверку")
-    await cb.message.answer(f"📤 Результат (версия {version}) отправлен на проверку. Ожидайте решения постановщика.",
-                            reply_markup=K.open_task_kb(data["id"], "⬅️ К задаче"))
+    await cb.answer(_("Отправлено на проверку"))
+    await cb.message.answer(_("📤 Результат (версия {0}) отправлен на проверку. Ожидайте решения постановщика.", version),
+                            reply_markup=K.open_task_kb(data["id"], _("⬅️ К задаче")))
 
 
 # --- действия проверяющего / постановщика ----------------------------------------------
@@ -331,8 +334,8 @@ async def approve(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: Us
         task = await T.approve_work(s, me, callback_data.id)
         code, title = task_code(task.id), task.title
         got_sticker = me.id in {u.id for u in await T.members(s, task)}  # участникам стикер придёт из очереди
-    await cb.answer("Работа принята")
-    await cb.message.answer(f"✅ <b>{code} · {h(title)}</b> — работа принята, задача выполнена.")
+    await cb.answer(_("Работа принята"))
+    await cb.message.answer(_("✅ <b>{0} · {1}</b> — работа принята, задача выполнена.", code, h(title)))
     if not got_sticker:
         try:
             await send_media(cb.bot, cb.message.chat.id, [T.DONE_STICKER])
@@ -346,15 +349,15 @@ async def ask_note(cb: CallbackQuery, callback_data: TaskCb, state: FSMContext, 
         task = await T.get_task(s, callback_data.id)
         policy = await get_setting(s, "review_policy")
         if callback_data.a == "cancel":
-            P.require(P.can_manage_task(me, task), "Отменить задачу может постановщик.")
+            P.require(P.can_manage_task(me, task), _("Отменить задачу может постановщик."))
         else:
-            P.require(P.can_review_task(me, task, policy), "Вы не можете проверять эту задачу.")
+            P.require(P.can_review_task(me, task, policy), _("Вы не можете проверять эту задачу."))
             if task.status != TaskStatus.REVIEW:
-                raise T.TaskError("Задача уже не на проверке.")
+                raise T.TaskError(_("Задача уже не на проверке."))
     prompts = {
-        "return": ("return_note", "↩️ Напишите замечания — что нужно исправить:"),
-        "more": ("more_note", "📎 Какие материалы нужно дослать?"),
-        "cancel": ("cancel_reason", "🚫 Укажите причину отмены задачи:"),
+        "return": ("return_note", _("↩️ Напишите замечания — что нужно исправить:")),
+        "more": ("more_note", _("📎 Какие материалы нужно дослать?")),
+        "cancel": ("cancel_reason", _("🚫 Укажите причину отмены задачи:")),
     }
     purpose, prompt = prompts[callback_data.a]
     await cb.answer()
@@ -366,7 +369,7 @@ async def in_return(message: Message, state: FSMContext, db: Database, me: User,
     async with db.session() as s:
         await T.return_work(s, me, data["id"], text)
     await state.clear()
-    await message.answer("↩️ Задача возвращена на доработку, исполнитель уведомлён.", reply_markup=K.open_task_kb(data["id"]))
+    await message.answer(_("↩️ Задача возвращена на доработку, исполнитель уведомлён."), reply_markup=K.open_task_kb(data["id"]))
 
 
 @on_input("more_note")
@@ -374,7 +377,7 @@ async def in_more(message: Message, state: FSMContext, db: Database, me: User, t
     async with db.session() as s:
         await T.return_work(s, me, data["id"], text, materials_only=True)
     await state.clear()
-    await message.answer("📎 Запрос материалов отправлен исполнителю.", reply_markup=K.open_task_kb(data["id"]))
+    await message.answer(_("📎 Запрос материалов отправлен исполнителю."), reply_markup=K.open_task_kb(data["id"]))
 
 
 @on_input("cancel_reason")
@@ -382,18 +385,18 @@ async def in_cancel(message: Message, state: FSMContext, db: Database, me: User,
     async with db.session() as s:
         await T.cancel_task(s, me, data["id"], text)
     await state.clear()
-    await message.answer("🚫 Задача отменена, участники уведомлены.")
+    await message.answer(_("🚫 Задача отменена, участники уведомлены."))
 
 
 @router.callback_query(TaskCb.filter(F.a == "reassign"))
 async def reassign(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: User) -> None:
     async with db.session() as s:
         task = await T.get_task(s, callback_data.id)
-        P.require(P.can_manage_task(me, task), "Переназначать может постановщик задачи.")
+        P.require(P.can_manage_task(me, task), _("Переназначать может постановщик задачи."))
         users = await U.active_users(s, exclude={task.assignee_id} if task.assignee_id else None,
                                      assignable_by=me)
     await cb.answer()
-    await cb.message.answer("🔁 Кому переназначить задачу?",
+    await cb.message.answer(_("🔁 Кому переназначить задачу?"),
                             reply_markup=K.user_pick_kb(users, "reassign_to", callback_data.id, cb_cls=TaskCb))
 
 
@@ -402,8 +405,8 @@ async def reassign_to(cb: CallbackQuery, callback_data: TaskCb, db: Database, me
     async with db.session() as s:
         task = await T.reassign(s, me, callback_data.id, int(callback_data.x))
         who = task.assignee.name
-    await cb.answer("Переназначено")
-    await safe_edit(cb, f"🔁 Задача переназначена: {h(who)}.", K.open_task_kb(callback_data.id))
+    await cb.answer(_("Переназначено"))
+    await safe_edit(cb, _("🔁 Задача переназначена: {0}.", h(who)), K.open_task_kb(callback_data.id))
 
 
 @router.callback_query(TaskCb.filter(F.a.in_({"dr_ok", "dr_no"})))
@@ -412,7 +415,6 @@ async def deadline_decision(cb: CallbackQuery, callback_data: TaskCb, db: Databa
     async with db.session() as s:
         task, req = await T.decide_deadline_request(s, me, callback_data.id, int(callback_data.x), approve_)
         tz = await T.tz_for(s, me)
-        text = (f"{'✅ Согласовано' if approve_ else '❌ Отклонено'}: срок "
-                f"{fmt_dt(req.proposed, tz, True)} по задаче {task_code(task.id)}.")
-    await cb.answer("Готово")
+        text = (_("{0}: срок {1} по задаче {2}.", _('✅ Согласовано') if approve_ else _('❌ Отклонено'), fmt_dt(req.proposed, tz, True), task_code(task.id)))
+    await cb.answer(_("Готово"))
     await safe_edit(cb, text, K.open_task_kb(callback_data.id))

@@ -47,3 +47,10 @@ class StatCb(CallbackData, prefix="st"):
     a: str
     period: str = "30"
     x: str = ""
+
+
+class LangCb(CallbackData, prefix="lg"):
+    """Выбор языка интерфейса; then="start" — продолжить /start после выбора."""
+
+    lang: str
+    then: str = ""

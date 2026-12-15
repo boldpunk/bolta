@@ -24,6 +24,7 @@ from bolta.domain.statuses import (
     task_code,
 )
 from bolta.domain.timeutil import fmt_duration, to_local, utcnow
+from bolta.i18n import _
 
 
 @dataclass
@@ -149,20 +150,7 @@ def compute(tasks: list[Task], subs: dict[int, list[Submission]], now: datetime 
 def dashboard_text(m: Metrics, title: str) -> str:
     pct = f"{m.on_time_pct}%" if m.on_time_pct is not None else "—"
     return (
-        f"<b>{title}</b>\n\n"
-        f"Всего задач: <b>{m.total}</b>\n"
-        f"✅ Выполнено и принято: {m.done}\n"
-        f"🔧 Выполняется: {m.in_progress}\n"
-        f"📨 Ожидает принятия: {m.pending}\n"
-        f"🔍 Ожидает проверки: {m.review}\n"
-        f"↩️ На доработке: {m.rework}\n"
-        f"⏰ Просрочено сейчас: {m.overdue_now} (было просрочек всего: {m.was_overdue})\n"
-        f"✋ Отклонено: {m.rejected} · 🚫 Отменено: {m.cancelled}\n\n"
-        f"Выполнено в срок: <b>{pct}</b>\n"
-        f"Среднее время до принятия: {_avg(m.to_accept)}\n"
-        f"Среднее время выполнения: {_avg(m.execution)}\n"
-        f"Среднее время проверки: {_avg(m.review_time)}\n"
-        f"Возвратов на доработку: {m.returns}"
+        _("<b>{0}</b>\n\nВсего задач: <b>{1}</b>\n✅ Выполнено и принято: {2}\n🔧 Выполняется: {3}\n📨 Ожидает принятия: {4}\n🔍 Ожидает проверки: {5}\n↩️ На доработке: {6}\n⏰ Просрочено сейчас: {7} (было просрочек всего: {8})\n✋ Отклонено: {9} · 🚫 Отменено: {10}\n\nВыполнено в срок: <b>{11}</b>\nСреднее время до принятия: {12}\nСреднее время выполнения: {13}\nСреднее время проверки: {14}\nВозвратов на доработку: {15}", title, m.total, m.done, m.in_progress, m.pending, m.review, m.rework, m.overdue_now, m.was_overdue, m.rejected, m.cancelled, pct, _avg(m.to_accept), _avg(m.execution), _avg(m.review_time), m.returns)
     )
 
 
@@ -172,11 +160,7 @@ def employee_text(m: Metrics, name: str) -> str:
     head = f"<b>{name}</b>\n" if name else ""
     return (
         head +
-        f"Назначено: {m.total} · принято в работу: {m.accepted_by_employee} · выполнено: {m.done}\n"
-        f"Просрочено: {m.was_overdue} · в срок: {pct}\n"
-        f"Среднее время выполнения: {_avg(m.execution)}\n"
-        f"Возвратов: {m.returns} · принято с первого раза: {ft}\n"
-        f"Текущая нагрузка: {m.open_load} (просрочено сейчас: {m.overdue_now})"
+        _("Назначено: {0} · принято в работу: {1} · выполнено: {2}\nПросрочено: {3} · в срок: {4}\nСреднее время выполнения: {5}\nВозвратов: {6} · принято с первого раза: {7}\nТекущая нагрузка: {8} (просрочено сейчас: {9})", m.total, m.accepted_by_employee, m.done, m.was_overdue, pct, _avg(m.execution), m.returns, ft, m.open_load, m.overdue_now)
     )
 
 
@@ -198,9 +182,9 @@ def export_csv(tasks: list[Task], subs: dict[int, list[Submission]], tz: ZoneInf
 
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Номер", "Название", "Статус", "Просрочена сейчас", "Была просрочена", "Приоритет", "Категория",
-                "Постановщик", "Ответственный", "Создана", "Принята", "Дедлайн", "Сдана", "Выполнена",
-                "Возвратов", "Версий результата", "В срок"])
+    w.writerow([_("Номер"), _("Название"), _("Статус"), _("Просрочена сейчас"), _("Была просрочена"), _("Приоритет"), _("Категория"),
+                _("Постановщик"), _("Ответственный"), _("Создана"), _("Принята"), _("Дедлайн"), _("Сдана"), _("Выполнена"),
+                _("Возвратов"), _("Версий результата"), _("В срок")])
     now = utcnow()
     for t in sorted(tasks, key=lambda x: x.id):
         ts = subs.get(t.id, [])
@@ -208,11 +192,11 @@ def export_csv(tasks: list[Task], subs: dict[int, list[Submission]], tz: ZoneInf
         if t.status == TaskStatus.DONE and ts:
             final = ts[-1]
             limit = final.deadline_at_submit or t.deadline
-            on_time = "да" if limit is None or final.submitted_at <= limit else "нет"
+            on_time = _("да") if limit is None or final.submitted_at <= limit else _("нет")
         overdue_now = t.status in WORKING_STATUSES and t.deadline and t.deadline < now
         w.writerow([
-            task_code(t.id), t.title, STATUS_LABELS[TaskStatus(t.status)], "да" if overdue_now else "",
-            "да" if t.was_overdue or overdue_now else "", PRIORITY_LABELS[Priority(t.priority)].split(" ", 1)[1],
+            task_code(t.id), t.title, _(STATUS_LABELS[TaskStatus(t.status)]), _("да") if overdue_now else "",
+            _("да") if t.was_overdue or overdue_now else "", _(PRIORITY_LABELS[Priority(t.priority)]).split(" ", 1)[1],
             t.category or "", t.author.name, t.assignee.name if t.assignee else "", f(t.sent_at), f(t.accepted_at),
             f(t.deadline), f(t.submitted_at), f(t.completed_at), t.rework_count, len(ts), on_time,
         ])
@@ -226,7 +210,7 @@ def export_xlsx(tasks: list[Task], subs: dict[int, list[Submission]], tz: ZoneIn
     rows = list(csv.reader(io.StringIO(export_csv(tasks, subs, tz).decode("utf-8-sig")), delimiter=";"))
     wb = Workbook()
     ws = wb.active
-    ws.title = "Задачи"
+    ws.title = _("Задачи")
     for r in rows:
         ws.append(r)
     for col in ws.columns:

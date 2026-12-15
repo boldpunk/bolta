@@ -14,6 +14,7 @@ from bolta.db.models import User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import Perm, task_code
 from bolta.domain.timeutil import fmt_dt
+from bolta.i18n import _
 from bolta.services import ai as AI
 from bolta.services import queries as Q
 from bolta.services import stats as S
@@ -44,9 +45,9 @@ async def transcribe(message: Message, db: Database) -> str:
     """Скачать голосовое/кружок из Telegram и распознать через OpenAI."""
     media = audio_of(message)
     if media is None:
-        raise AIError("нет аудио")
+        raise AIError(_("нет аудио"))
     if getattr(media, "duration", 0) and media.duration > stt.MAX_DURATION:
-        raise AIError("голосовое длиннее 5 минут — разбейте на несколько сообщений")
+        raise AIError(_("голосовое длиннее 5 минут — разбейте на несколько сообщений"))
     async with db.session() as s:
         names = [u.name for u in await U.active_users(s)]
     buf = await message.bot.download(media)
@@ -62,11 +63,11 @@ async def extract_with_transcript(message: Message, db: Database) -> tuple[str |
     try:
         t = await transcribe(message, db)
     except AINotConfigured:
-        await message.answer("⚠️ Голосовое сохранено, но не расшифровано: не задан ключ OpenAI (OPENAI_API_KEY).")
+        await message.answer(_("⚠️ Голосовое сохранено, но не расшифровано: не задан ключ OpenAI (OPENAI_API_KEY)."))
         return text, att
     except Exception as e:  # noqa: BLE001 — сеть, таймаут, ошибка сервиса
         log.warning("transcription failed: %s", e)
-        await message.answer(f"⚠️ Голосовое сохранено, но не расшифровано: {h(str(e))[:200]}")
+        await message.answer(_("⚠️ Голосовое сохранено, но не расшифровано: {0}", h(str(e))[:200]))
         return text, att
     att["transcript"] = t
     text = f"{text}\n🎙 {t}".strip() if text else f"🎙 {t}"
@@ -76,18 +77,18 @@ async def extract_with_transcript(message: Message, db: Database) -> tuple[str |
 async def voice_as_text(message: Message, db: Database) -> str | None:
     """Для полей, где ждём текст: голосовое → текст. None — если не получилось (пользователю уже ответили)."""
     if not await ai_enabled(db):
-        await message.answer("Отправьте ответ текстом — распознавание голоса выключено в настройках.")
+        await message.answer(_("Отправьте ответ текстом — распознавание голоса выключено в настройках."))
         return None
-    status = await message.answer("🎙 Распознаю голосовое…")
+    status = await message.answer(_("🎙 Распознаю голосовое…"))
     try:
         text = await transcribe(message, db)
     except AINotConfigured:
-        await status.edit_text("⚠️ Распознавание голоса не настроено: нужен API-ключ OpenAI (OPENAI_API_KEY).")
+        await status.edit_text(_("⚠️ Распознавание голоса не настроено: нужен API-ключ OpenAI (OPENAI_API_KEY)."))
         return None
     except Exception as e:  # noqa: BLE001
-        await status.edit_text(f"⚠️ Не удалось распознать голосовое: {h(str(e))[:300]}\nОтправьте текстом.")
+        await status.edit_text(_("⚠️ Не удалось распознать голосовое: {0}\nОтправьте текстом.", h(str(e))[:300]))
         return None
-    await status.edit_text(f"🎙 Распознано: «<i>{h(text)}</i>»")
+    await status.edit_text(_("🎙 Распознано: «<i>{0}</i>»", h(text)))
     return text
 
 
@@ -114,19 +115,19 @@ async def handle_admin_message(message: Message, state: FSMContext, db: Database
         return False  # не расшифровалось — пусть станет черновиком с аудио
     spoken = att["transcript"] if is_voice else text
     employees, categories, tz = await _context(db, me)
-    thinking = await message.answer("🤖 Разбираю…")
+    thinking = await message.answer(_("🤖 Разбираю…"))
     try:
         interp = await AI.interpret(spoken, employees=employees, categories=categories, tz=tz)
     except Exception as e:  # noqa: BLE001
         log.warning("interpret failed: %s", e)
-        note = "не задан ключ OpenAI" if isinstance(e, AINotConfigured) else h(str(e))[:200]
-        await thinking.edit_text(f"⚠️ ИИ недоступен ({note}). Делаю черновик задачи из сообщения.")
+        note = _("не задан ключ OpenAI") if isinstance(e, AINotConfigured) else h(str(e))[:200]
+        await thinking.edit_text(_("⚠️ ИИ недоступен ({0}). Делаю черновик задачи из сообщения.", note))
         return await _plain_draft(message, state, db, me, text, att)
     await thinking.delete()
     intent = interp.intent
     if intent in ("create_task", "unknown"):
         if intent == "unknown" and interp.clarification and not interp.task:
-            await message.answer(f"🤔 {h(interp.clarification)}\n\nИли нажмите «➕ Создать задачу».")
+            await message.answer(_("🤔 {0}\n\nИли нажмите «➕ Создать задачу».", h(interp.clarification)))
             return True
         await create_from_ai(message, state, db, me, text or "", att, interp)
         return True
@@ -139,7 +140,7 @@ async def _plain_draft(message, state, db, me, text, att) -> bool:
     async with db.session() as s:
         draft = await T.create_draft(s, me, T.Content(text or "", [att] if att else []))
     await start_collect(message, state, draft.id, first=False)
-    await message.answer("📝 Добавьте материалы или нажмите «Готово».", reply_markup=K.collect_kb())
+    await message.answer(_("📝 Добавьте материалы или нажмите «Готово»."), reply_markup=K.collect_kb())
     return True
 
 
@@ -147,7 +148,7 @@ async def create_from_ai(message: Message, state: FSMContext, db: Database, me: 
                          att: dict | None, interp: AI.Interpretation) -> None:
     from bolta.bot.handlers.drafts import pick_assignee_msg, show_hub
 
-    P.require(P.has_perm(me, Perm.CREATE_TASKS), "У вас нет права создавать задачи.")
+    P.require(P.has_perm(me, Perm.CREATE_TASKS), _("У вас нет права создавать задачи."))
     await state.clear()
     async with db.session() as s:
         tz = await T.tz_for(s, me)
@@ -156,9 +157,9 @@ async def create_from_ai(message: Message, state: FSMContext, db: Database, me: 
             notes = await T.fill_draft_from_ai(s, draft, interp, tz)
         else:
             draft.title = T.suggest_title(text)
-            notes = ["Не распознал команду — сделал черновик задачи из сообщения."]
+            notes = [_("Не распознал команду — сделал черновик задачи из сообщения.")]
         draft_id, has_assignee = draft.id, bool(draft.assignee_id)
-    head = "🤖 <b>Распознал задачу — проверьте перед отправкой</b>"
+    head = _("🤖 <b>Распознал задачу — проверьте перед отправкой</b>")
     if notes:
         head += "\n" + "\n".join(f"⚠️ {n}" for n in notes)
     await show_hub(message, db, me, draft_id, note=head)
@@ -179,22 +180,22 @@ async def run_command(message: Message, db: Database, me: User, interp: AI.Inter
         return True
     if intent == "employee_tasks":
         if not interp.employee_id:
-            await message.answer("🤔 Не понял, о каком сотруднике речь. Откройте «👥 Сотрудники» или назовите имя точнее.")
+            await message.answer(_("🤔 Не понял, о каком сотруднике речь. Откройте «👥 Сотрудники» или назовите имя точнее."))
             return True
         await show_list(message, db, me, "user", x=str(interp.employee_id))
         return True
     if intent == "employee_stats":
         if not P.can_view_stats(me):
-            await message.answer("📊 Аналитика доступна только супер-админам.")
+            await message.answer(_("📊 Аналитика доступна только супер-админам."))
             return True
         days = interp.period_days or 30
         async with db.session() as s:
             tasks, subs = await S.load(s, me, S.period_start(str(days)), assignee_id=interp.employee_id)
         rows = S.by_employee(tasks, subs)
         if not rows:
-            await message.answer(f"За {days} дн. данных нет.")
+            await message.answer(_("За {0} дн. данных нет.", days))
             return True
-        text = f"<b>👥 Статистика за {days} дн.</b>\n\n" + "\n\n".join(S.employee_text(m, h(u.name)) for u, m in rows)
+        text = _("<b>👥 Статистика за {0} дн.</b>\n\n", days) + "\n\n".join(S.employee_text(m, h(u.name)) for u, m in rows)
         await message.answer(text[:4000])
         return True
     if intent in ("reschedule", "cancel_task"):
@@ -204,27 +205,26 @@ async def run_command(message: Message, db: Database, me: User, interp: AI.Inter
             found = [t for t in found if P.can_manage_task(me, t)]
             items = [(t.id, t.title) for t in found]
         if not items:
-            await message.answer("🤔 Не нашёл такую задачу среди ваших активных. Укажите номер, например «перенеси 123 на завтра».")
+            await message.answer(_("🤔 Не нашёл такую задачу среди ваших активных. Укажите номер, например «перенеси 123 на завтра»."))
             return True
         if len(items) > 1:
             b = InlineKeyboardBuilder()
             for tid, title in items:
                 b.button(text=f"{tid} · {title[:40]}", callback_data=TaskCb(a="open", id=tid))
             b.adjust(1)
-            await message.answer("Нашёл несколько задач — откройте нужную и выберите действие:", reply_markup=b.as_markup())
+            await message.answer(_("Нашёл несколько задач — откройте нужную и выберите действие:"), reply_markup=b.as_markup())
             return True
         tid, title = items[0]
         if intent == "cancel_task":
             await send_card(message, db, me, tid)
-            await message.answer("Чтобы отменить задачу, нажмите «🚫 Отменить задачу» в карточке и укажите причину.")
+            await message.answer(_("Чтобы отменить задачу, нажмите «🚫 Отменить задачу» в карточке и укажите причину."))
             return True
         if not interp.new_deadline:
-            await message.answer(f"🤔 Не понял новый срок для «{h(title)}». Откройте задачу и нажмите «🗓 Изменить срок».",
+            await message.answer(_("🤔 Не понял новый срок для «{0}». Откройте задачу и нажмите «🗓 Изменить срок».", h(title)),
                                  reply_markup=K.open_task_kb(tid))
             return True
         await message.answer(
-            f"🗓 Перенести срок задачи <b>{task_code(tid)} · {h(title)}</b> на "
-            f"<b>{fmt_dt(interp.new_deadline, tz, with_weekday=True)}</b>?",
+            _("🗓 Перенести срок задачи <b>{0} · {1}</b> на <b>{2}</b>?", task_code(tid), h(title), fmt_dt(interp.new_deadline, tz, with_weekday=True)),
             reply_markup=K.deadline_confirm_kb("admin", tid, interp.new_deadline))
         return True
     return False

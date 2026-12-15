@@ -15,6 +15,7 @@ from bolta.db.base import Database
 from bolta.db.models import Task, User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import Perm, Priority, TaskStatus, task_code
+from bolta.i18n import _, variants
 from bolta.services import tasks as T
 from bolta.services import users as U
 from bolta.services.settings import get_setting
@@ -34,9 +35,9 @@ async def show_hub(target: Message, db: Database, me: User, draft_id: int, *, ed
         task = await T.get_draft(s, me, draft_id)
         tz = await T.tz_for(s, me)
         atts = len(await T.draft_attachments(s, task.id))
-        text = task_card(task, tz, attachments=atts, header="👁 Предпросмотр задачи")
+        text = task_card(task, tz, attachments=atts, header=_("👁 Предпросмотр задачи"))
         if not task.assignee_id:
-            text += "\n\n⚠️ Исполнитель не выбран"
+            text += _("\n\n⚠️ Исполнитель не выбран")
         if note:
             text = f"{note}\n\n{text}"
         markup = K.draft_kb(task)
@@ -50,13 +51,13 @@ async def start_collect(message: Message, state: FSMContext, draft_id: int, firs
     await state.set_state(Flow.collect)
     await state.set_data({"purpose": "draft", "id": draft_id})
     if first:
-        await message.answer(f"📝 Черновик задачи создан.\n{COLLECT_HINT}", reply_markup=K.collect_kb())
+        await message.answer(_("📝 Черновик задачи создан.\n{0}", _(COLLECT_HINT)), reply_markup=K.collect_kb())
 
 
 @router.message(Command("new"))
-@router.message(F.text == K.BTN_CREATE)
+@router.message(F.text.in_(variants(K.BTN_CREATE)))
 async def new_task(message: Message, state: FSMContext, db: Database, me: User) -> None:
-    P.require(P.has_perm(me, Perm.CREATE_TASKS), "У вас нет права создавать задачи.")
+    P.require(P.has_perm(me, Perm.CREATE_TASKS), _("У вас нет права создавать задачи."))
     await state.clear()
     async with db.session() as s:
         drafts = (await s.scalars(select(Task).where(Task.author_id == me.id, Task.status == TaskStatus.DRAFT)
@@ -64,14 +65,14 @@ async def new_task(message: Message, state: FSMContext, db: Database, me: User) 
         if drafts:
             b = InlineKeyboardBuilder()
             for d in drafts:
-                b.button(text=f"📝 {d.title or (d.description[:30] or 'Без названия')}", callback_data=DraftCb(a="open", id=d.id))
-            b.button(text="➕ Новая задача", callback_data=DraftCb(a="new", id=0))
+                b.button(text=f"📝 {d.title or (d.description[:30] or _('Без названия'))}", callback_data=DraftCb(a="open", id=d.id))
+            b.button(text=_("➕ Новая задача"), callback_data=DraftCb(a="new", id=0))
             b.adjust(1)
-            await message.answer("Есть незавершённые черновики. Продолжить или начать новую?", reply_markup=b.as_markup())
+            await message.answer(_("Есть незавершённые черновики. Продолжить или начать новую?"), reply_markup=b.as_markup())
             return
         draft = await T.create_draft(s, me)
-    await message.answer("Опишите задачу: отправьте текст, голосовое, фото, видео или перешлите сообщение.\n"
-                         "Можно несколько сообщений подряд, затем «Готово».", reply_markup=K.collect_kb())
+    await message.answer(_("Опишите задачу: отправьте текст, голосовое, фото, видео или перешлите сообщение.\n"
+                         "Можно несколько сообщений подряд, затем «Готово»."), reply_markup=K.collect_kb())
     await start_collect(message, state, draft.id, first=False)
 
 
@@ -80,7 +81,7 @@ async def new_from_cb(cb: CallbackQuery, state: FSMContext, db: Database, me: Us
     async with db.session() as s:
         draft = await T.create_draft(s, me)
     await cb.answer()
-    await cb.message.answer("Опишите задачу: текст, голосовое, фото, видео или пересланное сообщение.",
+    await cb.message.answer(_("Опишите задачу: текст, голосовое, фото, видео или пересланное сообщение."),
                             reply_markup=K.collect_kb())
     await start_collect(cb.message, state, draft.id, first=False)
 
@@ -101,7 +102,7 @@ async def collect_draft_item(message: Message, state: FSMContext, db: Database, 
         draft = await T.get_draft(s, me, data["id"])
         await T.append_to_draft(s, me, draft, T.Content(text or "", [att] if att else []))
     if albums.first(message):
-        await message.answer("➕ Добавлено. Можно отправить ещё или нажать «Готово».", reply_markup=K.collect_kb())
+        await message.answer(_("➕ Добавлено. Можно отправить ещё или нажать «Готово»."), reply_markup=K.collect_kb())
 
 
 async def idle_admin_message(message: Message, state: FSMContext, db: Database, me: User,
@@ -110,7 +111,7 @@ async def idle_admin_message(message: Message, state: FSMContext, db: Database, 
     async with db.session() as s:
         draft = await T.create_draft(s, me, T.Content(text or "", [att] if att else []))
     await start_collect(message, state, draft.id, first=False)
-    await message.answer("📝 Создаю задачу из этого сообщения.\n" + COLLECT_HINT, reply_markup=K.collect_kb())
+    await message.answer(_("📝 Создаю задачу из этого сообщения.\n") + _(COLLECT_HINT), reply_markup=K.collect_kb())
 
 
 @on_collect_done("draft")
@@ -121,7 +122,7 @@ async def draft_done(cb: CallbackQuery, state: FSMContext, db: Database, me: Use
         draft = await T.get_draft(s, me, draft_id)
         atts = await T.draft_attachments(s, draft.id)
         if not draft.description and not atts:
-            await cb.answer("Сначала отправьте описание или материалы задачи.", show_alert=True)
+            await cb.answer(_("Сначала отправьте описание или материалы задачи."), show_alert=True)
             await state.set_state(Flow.collect)
             await state.set_data(data)
             return
@@ -142,13 +143,13 @@ async def draft_cancel(cb: CallbackQuery, db: Database, me: User, data: dict[str
         if empty:
             await T.delete_draft(s, me, draft.id)
     if empty:
-        await cb.message.answer("Создание задачи отменено.")
+        await cb.message.answer(_("Создание задачи отменено."))
     else:
         b = InlineKeyboardBuilder()
-        b.button(text="🗑 Удалить черновик", callback_data=DraftCb(a="drop", id=data["id"]))
-        b.button(text="👁 К предпросмотру", callback_data=DraftCb(a="open", id=data["id"]))
+        b.button(text=_("🗑 Удалить черновик"), callback_data=DraftCb(a="drop", id=data["id"]))
+        b.button(text=_("👁 К предпросмотру"), callback_data=DraftCb(a="open", id=data["id"]))
         b.adjust(1)
-        await cb.message.answer("Сбор материалов остановлен. Черновик сохранён.", reply_markup=b.as_markup())
+        await cb.message.answer(_("Сбор материалов остановлен. Черновик сохранён."), reply_markup=b.as_markup())
 
 
 # --- редактирование черновика -------------------------------------------------------
@@ -158,10 +159,10 @@ async def pick_assignee_msg(message: Message, db: Database, me: User, draft_id: 
     async with db.session() as s:
         users = await U.active_users(s, assignable_by=me)
     if not users:
-        await message.answer("Нет сотрудников, которым вы можете поставить задачу. "
-                             "Подключите сотрудников в разделе «Сотрудники».")
+        await message.answer(_("Нет сотрудников, которым вы можете поставить задачу. "
+                             "Подключите сотрудников в разделе «Сотрудники»."))
         return
-    await message.answer("🎯 Выберите ответственного исполнителя:",
+    await message.answer(_("🎯 Выберите ответственного исполнителя:"),
                          reply_markup=K.user_pick_kb(users, "set_assignee", draft_id))
 
 
@@ -181,12 +182,12 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
             draft = await T.get_draft(s, me, did)
             user = await s.get(User, int(x))
             if not P.is_active(user):
-                await cb.answer("Сотрудник не активен", show_alert=True)
+                await cb.answer(_("Сотрудник не активен"), show_alert=True)
                 return
-            P.require(P.can_assign_to(me, user), "Менеджер может ставить задачи только сотрудникам.")
+            P.require(P.can_assign_to(me, user), _("Менеджер может ставить задачи только сотрудникам."))
             draft.assignee_id = user.id
             await T.set_participants(s, draft, draft.participant_ids)
-        await cb.answer(f"Исполнитель: {user.name}")
+        await cb.answer(_("Исполнитель: {0}", user.name))
         await show_hub(cb.message, db, me, did, edit=cb)
         return
     if a in ("parts", "toggle_part"):
@@ -200,8 +201,8 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
             users = await U.active_users(s, exclude={draft.assignee_id} if draft.assignee_id else None,
                                          assignable_by=me)
         markup = K.user_pick_kb(users, "toggle_part", did, selected=selected,
-                                extra=[("✅ Готово", DraftCb(a="open_edit", id=did))])
-        text = "👥 Отметьте дополнительных участников (ответственный остаётся один):"
+                                extra=[(_("✅ Готово"), DraftCb(a="open_edit", id=did))])
+        text = _("👥 Отметьте дополнительных участников (ответственный остаётся один):")
         await cb.answer()
         if a == "parts":
             await cb.message.answer(text, reply_markup=markup)
@@ -214,7 +215,7 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
         return
     if a == "prio":
         await cb.answer()
-        await cb.message.answer("⚡️ Приоритет:", reply_markup=K.priority_kb(did))
+        await cb.message.answer(_("⚡️ Приоритет:"), reply_markup=K.priority_kb(did))
         return
     if a == "set_prio":
         async with db.session() as s:
@@ -227,7 +228,7 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
         async with db.session() as s:
             cats = await get_setting(s, "categories")
         await cb.answer()
-        await cb.message.answer("🏷 Категория:", reply_markup=K.category_kb(did, cats))
+        await cb.message.answer(_("🏷 Категория:"), reply_markup=K.category_kb(did, cats))
         return
     if a == "set_cat":
         async with db.session() as s:
@@ -243,8 +244,8 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
         await cb.answer()
         await state.set_state(Flow.input)
         await state.set_data({"purpose": "dl_manual", "ctx": "draft", "id": did})
-        await cb.message.answer("🗓 Желаемый срок выполнения (сотрудник сможет выбрать свой)."
-                                "\n\n✍️ Можно написать или надиктовать: «через 3 дня», «в пятницу к 12».",
+        await cb.message.answer(_("🗓 Желаемый срок выполнения (сотрудник сможет выбрать свой)."
+                                "\n\n✍️ Можно написать или надиктовать: «через 3 дня», «в пятницу к 12»."),
                                 reply_markup=K.deadline_picker("draft", did, admin_deadline=None, tz=tz, allow_clear=True))
         return
     if a == "hard":
@@ -252,15 +253,15 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
             draft = await T.get_draft(s, me, did)
             draft.deadline_is_hard = not draft.deadline_is_hard
             hard = draft.deadline_is_hard
-        await cb.answer("Срок предельный: сотрудник не сможет поставить позже без согласования" if hard
-                        else "Срок желаемый: сотрудник может выбрать любой", show_alert=True)
+        await cb.answer(_("Срок предельный: сотрудник не сможет поставить позже без согласования") if hard
+                        else _("Срок желаемый: сотрудник может выбрать любой"), show_alert=True)
         await show_hub(cb.message, db, me, did, edit=cb)
         return
     prompts = {
-        "title": ("draft_title", "✏️ Введите название задачи:"),
-        "desc": ("draft_desc", "📝 Введите новое описание (заменит текущее):"),
-        "crit": ("draft_crit", "✅ Опишите критерии приёмки / чек-лист (каждый пункт с новой строки).\n«-» — очистить."),
-        "loc": ("draft_loc", "📍 Укажите место выполнения. «-» — очистить."),
+        "title": ("draft_title", _("✏️ Введите название задачи:")),
+        "desc": ("draft_desc", _("📝 Введите новое описание (заменит текущее):")),
+        "crit": ("draft_crit", _("✅ Опишите критерии приёмки / чек-лист (каждый пункт с новой строки).\n«-» — очистить.")),
+        "loc": ("draft_loc", _("📍 Укажите место выполнения. «-» — очистить.")),
     }
     if a in prompts:
         purpose, prompt = prompts[a]
@@ -270,22 +271,21 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
     if a == "more":
         await cb.answer()
         await start_collect(cb.message, state, did, first=False)
-        await cb.message.answer(COLLECT_HINT, reply_markup=K.collect_kb())
+        await cb.message.answer(_(COLLECT_HINT), reply_markup=K.collect_kb())
         return
     if a == "drop":
         async with db.session() as s:
             await T.delete_draft(s, me, did)
         await state.clear()
-        await cb.answer("Черновик удалён")
-        await safe_edit(cb, "🗑 Черновик удалён.")
+        await cb.answer(_("Черновик удалён"))
+        await safe_edit(cb, _("🗑 Черновик удалён."))
         return
     if a == "send":
         async with db.session() as s:
             task = await T.send_task(s, me, did)
             code, title, who = task_code(task.id), task.title, task.assignee.name
-        await cb.answer("Задача отправлена")
-        await safe_edit(cb, f"🚀 Задача <b>{code} · {h(title)}</b> отправлена: {h(who)}.\n"
-                            "Вы получите уведомление, когда сотрудник примет её.", K.open_task_kb(task.id))
+        await cb.answer(_("Задача отправлена"))
+        await safe_edit(cb, _("🚀 Задача <b>{0} · {1}</b> отправлена: {2}.\nВы получите уведомление, когда сотрудник примет её.", code, h(title), h(who)), K.open_task_kb(task.id))
         return
     await cb.answer()
 

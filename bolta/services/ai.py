@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from bolta.config import get_config
 from bolta.domain.dateparse import parse_deadline
 from bolta.domain.timeutil import WEEKDAYS_SHORT, to_local, utcnow
+from bolta.i18n import get_lang
 from bolta.services.openai_http import chat_json, chat_text
 
 INTENTS = [
@@ -88,7 +89,8 @@ SYSTEM = """Ты — помощник Telegram-бота Bolta для поста�
 - priority — только если сказано явно (срочно → urgent, важно → high), иначе null.
 - category — одна из списка категорий или null.
 - checklist — отдельные действия («собрать», «проверить направляющие»). result_criteria — что прислать в подтверждение («фотографии готовой тумбы»).
-Если для другого намерения task не нужен — task = null. В clarification — короткий уточняющий вопрос, если без него нельзя действовать, иначе null."""
+Если для другого намерения task не нужен — task = null. В clarification — короткий уточняющий вопрос, если без него нельзя действовать, иначе null.
+title, checklist, result_criteria и clarification пиши на языке сообщения (русский или узбекский латиницей)."""
 
 
 @dataclass
@@ -259,14 +261,16 @@ def deadline_from_parts(raw: dict[str, Any], tz: ZoneInfo, now: datetime) -> tup
     return value, tm is not None
 
 
-SUMMARY_SYSTEM = """Ты — помощник руководителя. По данным о задачах напиши короткий вывод (3–6 пунктов, по-русски):
+SUMMARY_SYSTEM = """Ты — помощник руководителя. По данным о задачах напиши короткий вывод (3–6 пунктов, {lang}):
 главные риски по срокам, где нужна реакция руководителя, повторяющиеся причины доработок.
 Опирайся только на данные. Не оценивай качество работы сотрудников сам — только факты (сроки, возвраты, замечания руководителя).
 Без вступлений, пункты начинай с «• »."""
 
 
 async def summarize(report: str) -> str:
-    return await chat_text(SUMMARY_SYSTEM, report, max_tokens=500)
+    """Вывод на языке текущего получателя (контекст i18n)."""
+    lang = "по-узбекски, латиницей" if get_lang() == "uz" else "по-русски"
+    return await chat_text(SUMMARY_SYSTEM.format(lang=lang), report, max_tokens=500)
 
 
 def enabled_by_env() -> bool:

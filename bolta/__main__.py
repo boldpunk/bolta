@@ -15,6 +15,7 @@ from bolta.bot.handlers import common, deadline, drafts, flow, settings, stats, 
 from bolta.bot.middlewares import DbMiddleware, DedupMiddleware, SqlStorage, UserLockMiddleware
 from bolta.config import get_config
 from bolta.db.base import Database
+from bolta.i18n import LANGS, _, use_lang
 from bolta.scheduler import outbox_loop, scheduler_loop
 
 log = logging.getLogger("bolta")
@@ -39,7 +40,7 @@ async def main() -> None:
     cfg = get_config()
     logging.basicConfig(level=cfg.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not cfg.bot_token:
-        raise SystemExit("BOT_TOKEN не задан (см. .env.example)")
+        raise SystemExit(_("BOT_TOKEN не задан (см. .env.example)"))
     if not cfg.owner_ids:
         log.warning("OWNER_IDS не задан — никто не сможет активировать сотрудников")
 
@@ -48,13 +49,16 @@ async def main() -> None:
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher(db)
     try:
-        await bot.set_my_commands([
-            BotCommand(command="start", description="Начать / запросить доступ"),
-            BotCommand(command="menu", description="Главное меню"),
-            BotCommand(command="new", description="Создать задачу"),
-            BotCommand(command="cancel", description="Отменить текущее действие"),
-            BotCommand(command="help", description="Помощь"),
-        ])
+        for lang in LANGS:
+            with use_lang(lang):
+                await bot.set_my_commands([
+                    BotCommand(command="start", description=_("Начать / запросить доступ")),
+                    BotCommand(command="menu", description=_("Главное меню")),
+                    BotCommand(command="new", description=_("Создать задачу")),
+                    BotCommand(command="cancel", description=_("Отменить текущее действие")),
+                    BotCommand(command="lang", description=_("Язык / Til")),
+                    BotCommand(command="help", description=_("Помощь")),
+                ], language_code=None if lang == "ru" else lang)
     except Exception as e:  # noqa: BLE001 — меню команд не критично, polling сам переподключается
         log.warning("set_my_commands failed: %s", e)
 

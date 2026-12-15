@@ -13,6 +13,7 @@ from bolta.db.models import Invite, Task, User
 from bolta.domain import permissions as P
 from bolta.domain.statuses import DEFAULT_ADMIN_PERMS, OPEN_STATUSES, Perm, Role, UserStatus
 from bolta.domain.timeutil import utcnow
+from bolta.i18n import _, use_lang
 from bolta.services.notify import enqueue, log_event
 from bolta.ui import keyboards as K
 from bolta.ui.render import h
@@ -65,21 +66,21 @@ async def owners(session: AsyncSession) -> list[User]:
 
 
 async def notify_access_request(session: AsyncSession, user: User) -> None:
-    text = (
-        "🆕 <b>Запрос на доступ к Bolta</b>\n"
-        f"{h(user.tg_name) or 'Без имени'}"
-        + (f" (@{h(user.tg_username)})" if user.tg_username else "")
-        + f"\nTelegram ID: <code>{user.tg_id}</code>"
-    )
     for m in await user_managers(session):
-        enqueue(session, m, text, K.pending_user_kb(user.id))
+        with use_lang(m):
+            text = (
+                _("🆕 <b>Запрос на доступ к Bolta</b>\n{0}", h(user.tg_name) or _('Без имени'))
+                + (f" (@{h(user.tg_username)})" if user.tg_username else "")
+                + f"\nTelegram ID: <code>{user.tg_id}</code>"
+            )
+            enqueue(session, m, text, K.pending_user_kb(user.id))
 
 
 async def activate(session: AsyncSession, actor: User, user: User, display_name: str,
                    position: str | None, department: str | None, role: str = Role.EMPLOYEE) -> None:
     P.require(P.has_perm(actor, Perm.MANAGE_USERS))
     if role != Role.EMPLOYEE:
-        P.require(P.is_owner(actor), "Назначать менеджеров и супер-админов может только супер-админ.")
+        P.require(P.is_owner(actor), _("Назначать менеджеров и супер-админов может только супер-админ."))
     user.display_name = display_name.strip()[:128]
     user.position = (position or "").strip()[:128] or None
     user.department = (department or "").strip()[:128] or None
@@ -90,36 +91,39 @@ async def activate(session: AsyncSession, actor: User, user: User, display_name:
     user.activated_at = utcnow()
     user.activated_by_id = actor.id
     log_event(session, "user_activated", actor=actor, user_id=user.id, name=user.display_name)
-    enqueue(session, user, f"✅ Доступ открыт. Вы в системе как <b>{h(user.display_name)}</b>.",
-            K.menu_for(user))
+    with use_lang(user):
+        enqueue(session, user, _("✅ Доступ открыт. Вы в системе как <b>{0}</b>.", h(user.display_name)),
+                K.menu_for(user))
 
 
 async def decline(session: AsyncSession, actor: User, user: User) -> None:
     P.require(P.has_perm(actor, Perm.MANAGE_USERS))
     if user.status != UserStatus.PENDING:
         return
-    enqueue(session, user, "Запрос на доступ отклонён администратором.")
+    with use_lang(user):
+        enqueue(session, user, _("Запрос на доступ отклонён администратором."))
     user.status = UserStatus.DECLINED
     log_event(session, "user_declined", actor=actor, user_id=user.id)
 
 
 async def set_status(session: AsyncSession, actor: User, user: User, status: UserStatus) -> None:
     P.require(P.has_perm(actor, Perm.MANAGE_USERS))
-    P.require(user.role != Role.OWNER or P.is_owner(actor), "Нельзя изменить супер-админа.")
-    P.require(user.id != actor.id, "Нельзя изменить собственный статус.")
+    P.require(user.role != Role.OWNER or P.is_owner(actor), _("Нельзя изменить супер-админа."))
+    P.require(user.id != actor.id, _("Нельзя изменить собственный статус."))
     if user.role == Role.ADMIN:
-        P.require(P.is_owner(actor), "Менеджерами управляет супер-админ.")
+        P.require(P.is_owner(actor), _("Менеджерами управляет супер-админ."))
     old = user.status
     user.status = status
     log_event(session, "user_status", actor=actor, user_id=user.id, old=old, new=status.value)
     if status == UserStatus.ACTIVE:
-        enqueue(session, user, "✅ Ваш доступ к Bolta восстановлен.", K.menu_for(user))
+        with use_lang(user):
+            enqueue(session, user, _("✅ Ваш доступ к Bolta восстановлен."), K.menu_for(user))
 
 
 async def set_role(session: AsyncSession, actor: User, user: User, role: Role) -> None:
-    P.require(P.is_owner(actor), "Роли назначает супер-админ.")
-    P.require(user.id != actor.id, "Нельзя изменить собственную роль.")
-    P.require(user.tg_id not in get_config().owner_ids, "Этот супер-админ задан в настройках сервера (OWNER_IDS).")
+    P.require(P.is_owner(actor), _("Роли назначает супер-админ."))
+    P.require(user.id != actor.id, _("Нельзя изменить собственную роль."))
+    P.require(user.tg_id not in get_config().owner_ids, _("Этот супер-админ задан в настройках сервера (OWNER_IDS)."))
     user.role = role
     if role == Role.ADMIN and not user.perms:
         user.perms = list(DEFAULT_ADMIN_PERMS)
@@ -127,7 +131,7 @@ async def set_role(session: AsyncSession, actor: User, user: User, role: Role) -
 
 
 async def toggle_perm(session: AsyncSession, actor: User, user: User, perm: Perm) -> None:
-    P.require(P.is_owner(actor), "Права назначает супер-админ.")
+    P.require(P.is_owner(actor), _("Права назначает супер-админ."))
     perms = set(user.perms or [])
     perms ^= {perm.value}
     user.perms = sorted(perms)
@@ -152,15 +156,15 @@ async def use_invite(session: AsyncSession, user: User, token: str) -> tuple[boo
     """Одноразовое приглашение со сроком действия."""
     inv = await session.scalar(select(Invite).where(Invite.token == token).with_for_update())
     if inv is None:
-        return False, "Приглашение не найдено."
+        return False, _("Приглашение не найдено.")
     if inv.used_at is not None:
-        return False, "Приглашение уже использовано."
+        return False, _("Приглашение уже использовано.")
     if inv.expires_at < utcnow():
-        return False, "Срок действия приглашения истёк."
+        return False, _("Срок действия приглашения истёк.")
     if user.status == UserStatus.ACTIVE:
-        return False, "Вы уже подключены."
+        return False, _("Вы уже подключены.")
     if user.status == UserStatus.BLOCKED:
-        return False, "Доступ заблокирован администратором."
+        return False, _("Доступ заблокирован администратором.")
     inv.used_at = utcnow()
     inv.used_by_id = user.id
     user.status = UserStatus.ACTIVE
@@ -170,8 +174,9 @@ async def use_invite(session: AsyncSession, user: User, token: str) -> tuple[boo
     user.activated_by_id = inv.created_by_id
     log_event(session, "user_activated", actor=None, user_id=user.id, invite=inv.id, name=user.display_name)
     creator = await session.get(User, inv.created_by_id)
-    enqueue(session, creator, f"✅ {h(user.name)} подключился по приглашению.")
-    return True, "Приглашение принято."
+    with use_lang(creator):
+        enqueue(session, creator, _("✅ {0} подключился по приглашению.", h(user.name)))
+    return True, _("Приглашение принято.")
 
 
 async def active_users(session: AsyncSession, exclude: set[int] | None = None, *,

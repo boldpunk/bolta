@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from bolta.i18n import get_lang
+
 MONTHS_GEN = [
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
@@ -13,6 +15,25 @@ MONTHS_NOM = [
     "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
 ]
 WEEKDAYS_SHORT = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+# узбекский (латиница)
+_UZ_MONTHS_GEN = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr",
+                  "noyabr", "dekabr"]
+_UZ_MONTHS_NOM = ["Yanvar", "Fevral", "Mart", "Aprel", "May", "Iyun", "Iyul", "Avgust", "Sentabr", "Oktabr",
+                  "Noyabr", "Dekabr"]
+_UZ_WEEKDAYS_SHORT = ["Du", "Se", "Ch", "Pa", "Ju", "Sh", "Ya"]
+
+
+def months_gen() -> list[str]:
+    return _UZ_MONTHS_GEN if get_lang() == "uz" else MONTHS_GEN
+
+
+def months_nom() -> list[str]:
+    return _UZ_MONTHS_NOM if get_lang() == "uz" else MONTHS_NOM
+
+
+def weekdays_short() -> list[str]:
+    return _UZ_WEEKDAYS_SHORT if get_lang() == "uz" else WEEKDAYS_SHORT
 
 
 def utcnow() -> datetime:
@@ -48,12 +69,12 @@ def fmt_dt(dt: datetime | None, tz: ZoneInfo, with_weekday: bool = False) -> str
     if dt is None:
         return "—"
     loc = to_local(dt, tz)
-    s = f"{loc.day} {MONTHS_GEN[loc.month - 1]}"
+    s = f"{loc.day}-{months_gen()[loc.month - 1]}" if get_lang() == "uz" else f"{loc.day} {MONTHS_GEN[loc.month - 1]}"
     if loc.year != to_local(utcnow(), tz).year:
         s += f" {loc.year}"
     s += f", {loc:%H:%M}"
     if with_weekday:
-        s = f"{WEEKDAYS_SHORT[loc.weekday()]}, " + s
+        s = f"{weekdays_short()[loc.weekday()]}, " + s
     return s
 
 
@@ -71,13 +92,16 @@ def fmt_duration(delta: timedelta) -> str:
     days, rem = divmod(total_min, 60 * 24)
     hours, minutes = divmod(rem, 60)
     parts = []
+    uz = get_lang() == "uz"
     if days:
-        parts.append(f"{days} {plural(days, 'день', 'дня', 'дней')}")
+        parts.append(f"{days} kun" if uz else f"{days} {plural(days, 'день', 'дня', 'дней')}")
     if hours:
-        parts.append(f"{hours} ч")
+        parts.append(f"{hours} soat" if uz else f"{hours} ч")
     if minutes and not days:
-        parts.append(f"{minutes} мин")
-    return " ".join(parts) if parts else "меньше минуты"
+        parts.append(f"{minutes} daq" if uz else f"{minutes} мин")
+    if parts:
+        return " ".join(parts)
+    return "bir daqiqadan kam" if uz else "меньше минуты"
 
 
 def local_combine(d: date, t: time, tz: ZoneInfo) -> datetime:
