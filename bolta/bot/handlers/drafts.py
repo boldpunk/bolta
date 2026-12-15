@@ -154,18 +154,19 @@ async def draft_cancel(cb: CallbackQuery, db: Database, me: User, data: dict[str
 # --- редактирование черновика -------------------------------------------------------
 
 
-async def pick_assignee_msg(message: Message, db: Database, draft_id: int) -> None:
+async def pick_assignee_msg(message: Message, db: Database, me: User, draft_id: int) -> None:
     async with db.session() as s:
-        users = await U.active_users(s)
+        users = await U.active_users(s, assignable_by=me)
     if not users:
-        await message.answer("Нет активных сотрудников. Подключите сотрудников в разделе «Сотрудники».")
+        await message.answer("Нет сотрудников, которым вы можете поставить задачу. "
+                             "Подключите сотрудников в разделе «Сотрудники».")
         return
     await message.answer("🎯 Выберите ответственного исполнителя:",
                          reply_markup=K.user_pick_kb(users, "set_assignee", draft_id))
 
 
 async def pick_assignee(cb: CallbackQuery, db: Database, me: User, draft_id: int) -> None:
-    await pick_assignee_msg(cb.message, db, draft_id)
+    await pick_assignee_msg(cb.message, db, me, draft_id)
 
 
 @router.callback_query(DraftCb.filter())
@@ -182,6 +183,7 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
             if not P.is_active(user):
                 await cb.answer("Сотрудник не активен", show_alert=True)
                 return
+            P.require(P.can_assign_to(me, user), "Менеджер может ставить задачи только сотрудникам.")
             draft.assignee_id = user.id
             await T.set_participants(s, draft, draft.participant_ids)
         await cb.answer(f"Исполнитель: {user.name}")
@@ -195,7 +197,8 @@ async def draft_action(cb: CallbackQuery, callback_data: DraftCb, state: FSMCont
                 await T.set_participants(s, draft, sorted(ids))
                 await s.flush()
             selected = set(draft.participant_ids)
-            users = await U.active_users(s, exclude={draft.assignee_id} if draft.assignee_id else None)
+            users = await U.active_users(s, exclude={draft.assignee_id} if draft.assignee_id else None,
+                                         assignable_by=me)
         markup = K.user_pick_kb(users, "toggle_part", did, selected=selected,
                                 extra=[("✅ Готово", DraftCb(a="open_edit", id=did))])
         text = "👥 Отметьте дополнительных участников (ответственный остаётся один):"

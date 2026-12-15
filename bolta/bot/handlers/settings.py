@@ -58,7 +58,7 @@ async def render(db: Database) -> tuple[str, object]:
         f"🌙 Тихие часы: {quiet}\n"
         f"🏷 Категории: {h(', '.join(st['categories']))}\n"
         f"📷 Фото/видео при сдаче обязательно для: {h(', '.join(st['media_required_categories']) or 'никаких категорий')}\n"
-        f"✅ Принимает результат: {'автор задачи' if st['review_policy'] == 'author' else 'любой администратор'}"
+        f"✅ Принимает результат: {'автор задачи' if st['review_policy'] == 'author' else 'любой менеджер'}"
         " (+ админы с правом «Принимать любые задачи»)\n"
         f"☀️ Ежедневная сводка: {st['daily_report_time'] or 'выкл.'}\n"
         f"📅 Недельный отчёт: {WEEKDAYS_FULL[st['weekly_report_day']] if st['weekly_report_day'] is not None else 'выкл.'}\n"
@@ -79,7 +79,7 @@ async def render(db: Database) -> tuple[str, object]:
     b.button(text="📅 День недельного отчёта", callback_data=SetCb(a="weekly"))
     b.button(text=("✅ " if st["ai_enabled"] else "▫️ ") + "ИИ (OpenAI)", callback_data=SetCb(a="ai"))
     b.button(text=("✅ " if st["ai_summaries"] else "▫️ ") + "Выводы ИИ в отчётах", callback_data=SetCb(a="ai_sum"))
-    b.button(text="🛡 Администраторы", callback_data=SetCb(a="admins"))
+    b.button(text="🛡 Супер-админы и менеджеры", callback_data=SetCb(a="admins"))
     b.adjust(1, 3, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1)
     return text, b.as_markup()
 
@@ -159,12 +159,12 @@ async def on_setting(cb: CallbackQuery, callback_data: SetCb, state: FSMContext,
                 User.role.in_([Role.OWNER, Role.ADMIN]), User.status == UserStatus.ACTIVE))).all()
         b = InlineKeyboardBuilder()
         for u in admins:
-            b.button(text=("👑 " if u.role == Role.OWNER else "🛡 ") + u.name, callback_data=UserCb(a="card", id=u.id))
+            b.button(text=("👑 " if u.role == Role.OWNER else "🧑‍💼 ") + u.name, callback_data=UserCb(a="card", id=u.id))
         b.button(text="⬅️ Назад", callback_data=SetCb(a="back"))
         b.adjust(1)
         await cb.answer()
-        await safe_edit(cb, "🛡 Активные администраторы. Назначить администратора можно в карточке сотрудника "
-                            "(только главный администратор).", b.as_markup())
+        await safe_edit(cb, "🛡 Супер-админы и менеджеры. Изменить роль можно в карточке сотрудника "
+                            "(роли назначает супер-админ).", b.as_markup())
         return
     inputs = {
         "tz": ("set_tz", "Введите часовой пояс в формате IANA, например <code>Asia/Tashkent</code>, "

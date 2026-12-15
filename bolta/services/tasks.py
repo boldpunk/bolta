@@ -251,6 +251,7 @@ async def send_task(session: AsyncSession, actor: User, draft_id: int) -> Task:
     assignee = await session.get(User, task.assignee_id)
     if not P.is_active(assignee):
         raise TaskError("Исполнитель не активен. Выберите другого.")
+    P.require(P.can_assign_to(actor, assignee), "Менеджер может ставить задачи только сотрудникам.")
     if not task.title.strip():
         task.title = suggest_title(task.description)
     if task.desired_deadline and task.desired_deadline <= utcnow():
@@ -602,6 +603,7 @@ async def reassign(session: AsyncSession, actor: User, task_id: int, new_user_id
     new = await session.get(User, new_user_id)
     if not P.is_active(new):
         raise TaskError("Сотрудник не активен.")
+    P.require(P.can_assign_to(actor, new), "Менеджер может ставить задачи только сотрудникам.")
     old = task.assignee
     _move(task, TaskStatus.PENDING_ACCEPTANCE)
     task.assignee_id = new.id

@@ -390,7 +390,8 @@ async def reassign(cb: CallbackQuery, callback_data: TaskCb, db: Database, me: U
     async with db.session() as s:
         task = await T.get_task(s, callback_data.id)
         P.require(P.can_manage_task(me, task), "Переназначать может постановщик задачи.")
-        users = await U.active_users(s, exclude={task.assignee_id} if task.assignee_id else None)
+        users = await U.active_users(s, exclude={task.assignee_id} if task.assignee_id else None,
+                                     assignable_by=me)
     await cb.answer()
     await cb.message.answer("🔁 Кому переназначить задачу?",
                             reply_markup=K.user_pick_kb(users, "reassign_to", callback_data.id, cb_cls=TaskCb))

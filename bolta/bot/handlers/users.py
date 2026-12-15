@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from bolta.bot.base import ask_input, on_input, safe_edit
 from bolta.bot.handlers.drafts import start_collect
+from bolta.config import get_config
 from bolta.db.base import Database
 from bolta.db.models import User
 from bolta.domain import permissions as P
@@ -43,7 +44,7 @@ async def users_overview(db: Database, me: User) -> tuple[str, object]:
     inactive = [u for u in all_users if u.status in (UserStatus.BLOCKED, UserStatus.ARCHIVED)]
     b = InlineKeyboardBuilder()
     for u in active:
-        icon = {"owner": "👑", "admin": "🛡"}.get(u.role, "👤")
+        icon = {"owner": "👑", "admin": "🧑‍💼"}.get(u.role, "👤")
         b.button(text=f"{icon} {u.name}" + (f" · {u.position}" if u.position else ""), callback_data=UserCb(a="card", id=u.id))
     if pending:
         b.button(text=f"⏳ Ожидают подтверждения ({len(pending)})", callback_data=UserCb(a="pending", id=0))
@@ -81,7 +82,7 @@ async def show_user(target: Message | CallbackQuery, db: Database, me: User, use
         text += "\n\n<b>Права:</b> " + (", ".join(PERM_LABELS[Perm(p)] for p in u.perms) or "нет")
     b = InlineKeyboardBuilder()
     rows: list[int] = []
-    if P.has_perm(me, Perm.CREATE_TASKS) and u.status == UserStatus.ACTIVE:
+    if P.can_assign_to(me, u):
         b.button(text="📝 Дать задачу", callback_data=UserCb(a="give", id=u.id))
         rows.append(1)
     b.button(text="📋 Открытые задачи", callback_data=ListCb(scope="user", x=str(u.id)))
@@ -100,12 +101,16 @@ async def show_user(target: Message | CallbackQuery, db: Database, me: User, use
             b.button(text="🗄 В архив", callback_data=UserCb(a="archive", id=u.id))
         if open_cnt:
             b.button(text=f"🔁 Переназначить его задачи ({open_cnt})", callback_data=UserCb(a="move_tasks", id=u.id))
-    if P.is_owner(me) and u.id != me.id and u.status == UserStatus.ACTIVE:
-        if u.role == Role.EMPLOYEE:
-            b.button(text="🛡 Сделать администратором", callback_data=UserCb(a="role", id=u.id, x="admin"))
-        elif u.role == Role.ADMIN:
-            b.button(text="🔑 Права администратора", callback_data=UserCb(a="perms", id=u.id))
+    if (P.is_owner(me) and u.id != me.id and u.status == UserStatus.ACTIVE
+            and u.tg_id not in get_config().owner_ids):
+        if u.role != Role.OWNER:
+            b.button(text="👑 Сделать супер-админом", callback_data=UserCb(a="role", id=u.id, x="owner"))
+        if u.role != Role.ADMIN:
+            b.button(text="🧑‍💼 Сделать менеджером", callback_data=UserCb(a="role", id=u.id, x="admin"))
+        if u.role != Role.EMPLOYEE:
             b.button(text="👤 Сделать сотрудником", callback_data=UserCb(a="role", id=u.id, x="employee"))
+        if u.role == Role.ADMIN:
+            b.button(text="🔑 Права менеджера", callback_data=UserCb(a="perms", id=u.id))
     b.adjust(*rows, 1)
     if isinstance(target, CallbackQuery):
         await safe_edit(target, text, b.as_markup())
@@ -257,7 +262,7 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
         b.button(text="⬅️ К карточке", callback_data=UserCb(a="card", id=uid))
         b.adjust(1)
         await cb.answer()
-        await safe_edit(cb, f"🔑 Права администратора <b>{h(u.name)}</b>:", b.as_markup())
+        await safe_edit(cb, f"🔑 Права менеджера <b>{h(u.name)}</b>:", b.as_markup())
         return
     if a == "invite":
         await cb.answer()
@@ -295,8 +300,10 @@ async def _act_step(message: Message, state: FSMContext, db: Database, me: User,
             data["purpose"] = "act_role"
             await state.set_data(data)
             b = InlineKeyboardBuilder()
-            b.button(text="👤 Сотрудник", callback_data=UserCb(a="act_role", id=0, x="employee"))
-            b.button(text="🛡 Администратор", callback_data=UserCb(a="act_role", id=0, x="admin"))
+            b.button(text="👤 Сотрудник — выполняет задачи", callback_data=UserCb(a="act_role", id=0, x="employee"))
+            b.button(text="🧑‍💼 Менеджер — ставит задачи сотрудникам", callback_data=UserCb(a="act_role", id=0, x="admin"))
+            b.button(text="👑 Супер-админ — все права и аналитика", callback_data=UserCb(a="act_role", id=0, x="owner"))
+            b.adjust(1)
             await message.answer("Роль в системе:", reply_markup=b.as_markup())
         else:
             data["role"] = "employee"
@@ -369,6 +376,7 @@ async def give_task(cb: CallbackQuery, state: FSMContext, db: Database, me: User
         if not P.is_active(u):
             await cb.answer("Сотрудник не активен", show_alert=True)
             return
+        P.require(P.can_assign_to(me, u), "Менеджер может ставить задачи только сотрудникам.")
         draft = await T.create_draft(s, me)
         draft.assignee_id = u.id
         name = u.name

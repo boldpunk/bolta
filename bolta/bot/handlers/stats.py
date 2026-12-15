@@ -64,7 +64,7 @@ async def dashboard(db: Database, me: User, period: str, x: str = "") -> tuple[s
 
 @router.message(F.text == K.BTN_STATS)
 async def stats_menu(message: Message, db: Database, me: User, state: FSMContext) -> None:
-    P.require(P.is_admin(me))
+    P.require(P.can_view_stats(me), "Аналитика доступна только супер-админам.")
     await state.clear()
     text, markup = await dashboard(db, me, "30")
     await message.answer(text, reply_markup=markup)
@@ -83,7 +83,7 @@ async def my_stats(message: Message, db: Database, me: User, state: FSMContext) 
 
 @router.callback_query(StatCb.filter())
 async def on_stat(cb: CallbackQuery, callback_data: StatCb, db: Database, me: User) -> None:
-    P.require(P.is_admin(me))
+    P.require(P.can_view_stats(me), "Аналитика доступна только супер-админам.")
     a, period, x = callback_data.a, callback_data.period, callback_data.x
     if a == "dash":
         text, markup = await dashboard(db, me, period, x)

@@ -9,9 +9,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm.exc import StaleDataError
 
-from bolta.db.models import AuditEvent, Notification, Reminder, Submission, Task
+from bolta.db.models import AuditEvent, Notification, Reminder, Submission, Task, User
 from bolta.domain.permissions import AccessDenied
-from bolta.domain.statuses import TaskStatus
+from bolta.domain.statuses import Role, TaskStatus
 from bolta.domain.timeutil import utcnow
 from bolta.scheduler import process_overdue, process_reminders
 from bolta.services import tasks as T
@@ -324,9 +324,44 @@ async def test_weekly_report_with_ai(db, people, monkeypatch):
         assert await weekly_report(s, monday.astimezone(UTC_)) is True
     async with db.session() as s:
         assert await weekly_report(s, monday.astimezone(UTC_)) is False  # один раз в неделю
-    note = (await notifications_for(db, admin))[-1].text
+    note = (await notifications_for(db, people["owner"]))[-1].text
     assert "Недельный отчёт" in note and "Не закреплены петли" in note and "Выводы ИИ" in note
+    # аналитика — только супер-админам: менеджер недельный отчёт не получает
+    assert not any("Недельный отчёт" in n.text for n in await notifications_for(db, admin))
     assert "<b>" not in seen["report"]  # в ИИ уходит текст без разметки
 
     async with db.session() as s:
         assert await daily_report(s, utcnow()) in (True, False)
+
+
+async def test_roles_manager_assigns_only_employees(db, people):
+    from bolta.domain import permissions as P
+    from bolta.services import users as U
+
+    owner, admin, aziz = people["owner"], people["admin"], people["aziz"]
+    # менеджер: только сотрудникам, без аналитики; супер-админ — кому угодно
+    assert P.can_assign_to(admin, aziz) and not P.can_assign_to(admin, owner)
+    assert P.can_assign_to(owner, admin) and P.can_view_stats(owner) and not P.can_view_stats(admin)
+    async with db.session() as s:
+        names = {u.name for u in await U.active_users(s, assignable_by=admin)}
+        assert names == {"Азиз — сборка", "Бек — монтаж"}
+    async with db.session() as s:
+        draft = await T.create_draft(s, admin, T.Content("Проверить склад", []))
+        draft.assignee_id = owner.id
+        did = draft.id
+    with pytest.raises(AccessDenied):
+        async with db.session() as s:
+            await T.send_task(s, admin, did)
+    # задачи менеджера видит супер-админ
+    tid = await make_task(db, admin, aziz)
+    async with db.session() as s:
+        task = await T.get_task(s, tid)
+        assert P.can_view_task(owner, task)
+    # супер-админ назначает роли; менеджер — нет
+    async with db.session() as s:
+        bek = await s.get(User, people["bek"].id)
+        await U.set_role(s, owner, bek, Role.OWNER)
+        assert bek.role == Role.OWNER
+    with pytest.raises(AccessDenied):
+        async with db.session() as s:
+            await U.set_role(s, admin, await s.get(User, aziz.id), Role.ADMIN)

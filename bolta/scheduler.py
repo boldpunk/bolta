@@ -253,7 +253,7 @@ async def weekly_report(session: AsyncSession, now: datetime | None = None) -> b
     await set_setting(session, "weekly_report_last", loc.date().isoformat())
     since = now - timedelta(days=7)
     admins = (await session.scalars(
-        select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]))
+        select(User).where(User.status == UserStatus.ACTIVE, User.role == Role.OWNER)
     )).all()
     for adm in admins:
         tasks, subs = await S.load(session, adm, since)

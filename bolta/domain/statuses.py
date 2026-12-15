@@ -105,7 +105,7 @@ class Role(StrEnum):
     EMPLOYEE = "employee"
 
 
-ROLE_LABELS = {Role.OWNER: "Главный администратор", Role.ADMIN: "Администратор", Role.EMPLOYEE: "Сотрудник"}
+ROLE_LABELS = {Role.OWNER: "Супер-админ", Role.ADMIN: "Менеджер", Role.EMPLOYEE: "Сотрудник"}
 
 
 class UserStatus(StrEnum):
@@ -138,7 +138,7 @@ PERM_LABELS = {
     Perm.CREATE_TASKS: "Создавать задачи",
     Perm.REVIEW_ALL: "Принимать любые задачи",
     Perm.MANAGE_ALL: "Управлять любыми задачами",
-    Perm.VIEW_ALL: "Видеть все задачи и аналитику",
+    Perm.VIEW_ALL: "Видеть все задачи",
     Perm.MANAGE_USERS: "Управлять сотрудниками",
     Perm.SETTINGS: "Менять настройки",
 }

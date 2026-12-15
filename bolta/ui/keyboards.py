@@ -41,8 +41,10 @@ def admin_menu(user: User) -> ReplyKeyboardMarkup:
     third = []
     if P.has_perm(user, Perm.MANAGE_USERS):
         third.append(BTN_USERS)
-    third.append(BTN_STATS)
-    rows.append(third)
+    if P.can_view_stats(user):
+        third.append(BTN_STATS)
+    if third:
+        rows.append(third)
     last = [BTN_MY]
     if P.has_perm(user, Perm.SETTINGS):
         last.append(BTN_SETTINGS)

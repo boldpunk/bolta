@@ -79,7 +79,7 @@ async def activate(session: AsyncSession, actor: User, user: User, display_name:
                    position: str | None, department: str | None, role: str = Role.EMPLOYEE) -> None:
     P.require(P.has_perm(actor, Perm.MANAGE_USERS))
     if role != Role.EMPLOYEE:
-        P.require(P.is_owner(actor), "Назначать администраторов может только главный администратор.")
+        P.require(P.is_owner(actor), "Назначать менеджеров и супер-админов может только супер-админ.")
     user.display_name = display_name.strip()[:128]
     user.position = (position or "").strip()[:128] or None
     user.department = (department or "").strip()[:128] or None
@@ -105,10 +105,10 @@ async def decline(session: AsyncSession, actor: User, user: User) -> None:
 
 async def set_status(session: AsyncSession, actor: User, user: User, status: UserStatus) -> None:
     P.require(P.has_perm(actor, Perm.MANAGE_USERS))
-    P.require(user.role != Role.OWNER or P.is_owner(actor), "Нельзя изменить главного администратора.")
+    P.require(user.role != Role.OWNER or P.is_owner(actor), "Нельзя изменить супер-админа.")
     P.require(user.id != actor.id, "Нельзя изменить собственный статус.")
     if user.role == Role.ADMIN:
-        P.require(P.is_owner(actor), "Администраторами управляет главный администратор.")
+        P.require(P.is_owner(actor), "Менеджерами управляет супер-админ.")
     old = user.status
     user.status = status
     log_event(session, "user_status", actor=actor, user_id=user.id, old=old, new=status.value)
@@ -117,8 +117,9 @@ async def set_status(session: AsyncSession, actor: User, user: User, status: Use
 
 
 async def set_role(session: AsyncSession, actor: User, user: User, role: Role) -> None:
-    P.require(P.is_owner(actor), "Роли назначает главный администратор.")
+    P.require(P.is_owner(actor), "Роли назначает супер-админ.")
     P.require(user.id != actor.id, "Нельзя изменить собственную роль.")
+    P.require(user.tg_id not in get_config().owner_ids, "Этот супер-админ задан в настройках сервера (OWNER_IDS).")
     user.role = role
     if role == Role.ADMIN and not user.perms:
         user.perms = list(DEFAULT_ADMIN_PERMS)
@@ -126,7 +127,7 @@ async def set_role(session: AsyncSession, actor: User, user: User, role: Role) -
 
 
 async def toggle_perm(session: AsyncSession, actor: User, user: User, perm: Perm) -> None:
-    P.require(P.is_owner(actor), "Права назначает главный администратор.")
+    P.require(P.is_owner(actor), "Права назначает супер-админ.")
     perms = set(user.perms or [])
     perms ^= {perm.value}
     user.perms = sorted(perms)
@@ -173,11 +174,16 @@ async def use_invite(session: AsyncSession, user: User, token: str) -> tuple[boo
     return True, "Приглашение принято."
 
 
-async def active_users(session: AsyncSession, exclude: set[int] | None = None) -> list[User]:
+async def active_users(session: AsyncSession, exclude: set[int] | None = None, *,
+                       assignable_by: User | None = None) -> list[User]:
+    """Активные пользователи; с assignable_by — только те, кому этот человек может поставить задачу."""
     users = (await session.scalars(
         select(User).where(User.status == UserStatus.ACTIVE).order_by(User.display_name)
     )).all()
-    return [u for u in users if not exclude or u.id not in exclude]
+    users = [u for u in users if not exclude or u.id not in exclude]
+    if assignable_by is not None:
+        users = [u for u in users if P.can_assign_to(assignable_by, u)]
+    return users
 
 
 async def open_tasks_of(session: AsyncSession, user_id: int) -> list[Task]:

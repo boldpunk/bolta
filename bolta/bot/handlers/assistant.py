@@ -96,7 +96,7 @@ async def voice_as_text(message: Message, db: Database) -> str | None:
 
 async def _context(db: Database, me: User):
     async with db.session() as s:
-        employees = [AI.Employee(u.id, u.name, u.position) for u in await U.active_users(s)]
+        employees = [AI.Employee(u.id, u.name, u.position) for u in await U.active_users(s, assignable_by=me)]
         categories = await get_setting(s, "categories") or []
         tz = await T.tz_for(s, me)
     return employees, categories, tz
@@ -163,7 +163,7 @@ async def create_from_ai(message: Message, state: FSMContext, db: Database, me: 
         head += "\n" + "\n".join(f"⚠️ {n}" for n in notes)
     await show_hub(message, db, me, draft_id, note=head)
     if not has_assignee:
-        await pick_assignee_msg(message, db, draft_id)
+        await pick_assignee_msg(message, db, me, draft_id)
 
 
 async def run_command(message: Message, db: Database, me: User, interp: AI.Interpretation) -> bool:
@@ -184,6 +184,9 @@ async def run_command(message: Message, db: Database, me: User, interp: AI.Inter
         await show_list(message, db, me, "user", x=str(interp.employee_id))
         return True
     if intent == "employee_stats":
+        if not P.can_view_stats(me):
+            await message.answer("📊 Аналитика доступна только супер-админам.")
+            return True
         days = interp.period_days or 30
         async with db.session() as s:
             tasks, subs = await S.load(s, me, S.period_start(str(days)), assignee_id=interp.employee_id)

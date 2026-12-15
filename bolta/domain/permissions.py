@@ -31,6 +31,18 @@ def has_perm(user: User | None, perm: Perm) -> bool:
     return perm.value in (user.perms or [])
 
 
+def can_view_stats(user: User | None) -> bool:
+    """Аналитика и недельные отчёты — только супер-админам."""
+    return is_owner(user)
+
+
+def can_assign_to(actor: User, target: User | None) -> bool:
+    """Супер-админ ставит задачи кому угодно, менеджер — только обычным сотрудникам."""
+    if not is_active(target) or not has_perm(actor, Perm.CREATE_TASKS):
+        return False
+    return is_owner(actor) or target.role == Role.EMPLOYEE
+
+
 def can_view_task(user: User, task: Task) -> bool:
     if not is_active(user):
         return False
