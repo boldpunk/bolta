@@ -180,11 +180,12 @@ async def test_end_to_end(h: Harness):
         t = await s.get(Task, tid)
         assert t.status == TaskStatus.IN_PROGRESS and t.deadline is not None
 
-    # отправка на проверку: сначала без фото нельзя
+    # отправка на проверку: пустую нельзя, фото — по желанию
     await h.press(sabina, TaskCb(a="submit", id=tid))
-    await h.send(sabina, "Готово")
+    assert "по желанию" in h.last_text(5000)
     await h.press(sabina, TaskCb(a="c_done", id=0))
-    assert any("фото или видео" in a for a in h.alerts())
+    assert any("Опишите результат" in a for a in h.alerts())
+    await h.send(sabina, "Готово")
     await h.send(sabina, photo="RESULT1")
     await h.send(sabina, photo="RESULT2")
     await h.press(sabina, TaskCb(a="c_done", id=0))

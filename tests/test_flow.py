@@ -69,10 +69,10 @@ async def test_full_cycle(db, people):
         await T.mark_progress(s, aziz, tid)
         await T.add_comment(s, aziz, tid, T.Content("Промежуточный отчёт", [VIDEO]), kind="progress")
 
-    # без фото/видео на проверку нельзя
+    # пустую сдачу нельзя (фото — по желанию, это проверяется отдельно)
     with pytest.raises(T.TaskError):
         async with db.session() as s:
-            await T.submit(s, aziz, tid, T.Content("Готово", []))
+            await T.submit(s, aziz, tid, T.Content("", []))
 
     async with db.session() as s:
         sub = await T.submit(s, aziz, tid, T.Content("Готово", [PHOTO, VIDEO]))
@@ -255,13 +255,33 @@ async def test_concurrent_review_conflict(db, people):
         assert task.status == TaskStatus.DONE and task.completed_by_id == owner.id
 
 
-async def test_media_optional_category(db, people):
+async def test_media_optional_by_default(db, people):
     admin, aziz = people["admin"], people["aziz"]
-    tid = await make_task(db, admin, aziz, category="Офис")
+    tid = await make_task(db, admin, aziz, category="Сборка")
     async with db.session() as s:
         await T.accept_with_deadline(s, aziz, tid, utcnow() + timedelta(days=1))
+    with pytest.raises(T.TaskError):
+        async with db.session() as s:
+            await T.submit(s, aziz, tid, T.Content("", []))
     async with db.session() as s:
-        sub = await T.submit(s, aziz, tid, T.Content("Документы отправлены", []))
+        sub = await T.submit(s, aziz, tid, T.Content("Собрал, всё работает", []))
+        assert sub.version == 1
+
+
+async def test_media_required_category(db, people):
+    from bolta.services.settings import set_setting
+
+    admin, aziz = people["admin"], people["aziz"]
+    async with db.session() as s:
+        await set_setting(s, "media_required_categories", ["Замер"])
+    tid = await make_task(db, admin, aziz, category="Замер")
+    async with db.session() as s:
+        await T.accept_with_deadline(s, aziz, tid, utcnow() + timedelta(days=1))
+    with pytest.raises(T.TaskError, match="фото или видео"):
+        async with db.session() as s:
+            await T.submit(s, aziz, tid, T.Content("Замерил", []))
+    async with db.session() as s:
+        sub = await T.submit(s, aziz, tid, T.Content("Замерил", [PHOTO]))
         assert sub.version == 1
 
 

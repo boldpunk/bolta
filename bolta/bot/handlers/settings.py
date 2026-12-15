@@ -57,7 +57,7 @@ async def render(db: Database) -> tuple[str, object]:
         f"📨 Напоминать о непринятой задаче: {('через ' + str(st['accept_nag_hours']) + ' ч') if st['accept_nag_hours'] else 'выкл.'}\n"
         f"🌙 Тихие часы: {quiet}\n"
         f"🏷 Категории: {h(', '.join(st['categories']))}\n"
-        f"📷 Фото/видео при сдаче не обязательно для: {h(', '.join(st['media_optional_categories']) or '—')}\n"
+        f"📷 Фото/видео при сдаче обязательно для: {h(', '.join(st['media_required_categories']) or 'никаких категорий')}\n"
         f"✅ Принимает результат: {'автор задачи' if st['review_policy'] == 'author' else 'любой администратор'}"
         " (+ админы с правом «Принимать любые задачи»)\n"
         f"☀️ Ежедневная сводка: {st['daily_report_time'] or 'выкл.'}\n"
@@ -123,8 +123,8 @@ async def on_setting(cb: CallbackQuery, callback_data: SetCb, state: FSMContext,
             changed = ("review_policy", "any_admin" if st["review_policy"] == "author" else "author")
         elif a == "media_t":
             cat = st["categories"][int(x)]
-            opt = set(st["media_optional_categories"]) ^ {cat}
-            changed = ("media_optional_categories", sorted(opt))
+            req = set(st["media_required_categories"]) ^ {cat}
+            changed = ("media_required_categories", sorted(req))
         elif a == "cat_del":
             cats = [c for i, c in enumerate(st["categories"]) if i != int(x)]
             changed = ("categories", cats)
@@ -135,12 +135,13 @@ async def on_setting(cb: CallbackQuery, callback_data: SetCb, state: FSMContext,
     if a in ("media", "media_t"):
         b = InlineKeyboardBuilder()
         for i, c in enumerate(st["categories"]):
-            req = c not in st["media_optional_categories"]
+            req = c in st["media_required_categories"]
             b.button(text=f"{'📷 обязательно' if req else '▫️ необязательно'} — {c}", callback_data=SetCb(a="media_t", x=str(i)))
         b.button(text="⬅️ Назад", callback_data=SetCb(a="back"))
         b.adjust(1)
         await cb.answer()
-        await safe_edit(cb, "Фото/видео при отправке на проверку по категориям:", b.as_markup())
+        await safe_edit(cb, "Фото/видео при отправке на проверку по категориям.\n"
+                            "По умолчанию необязательно — нажмите на категорию, чтобы сделать обязательным:", b.as_markup())
         return
     if a in ("cats", "cat_del"):
         b = InlineKeyboardBuilder()

@@ -498,8 +498,8 @@ async def add_comment(session: AsyncSession, actor: User, task_id: int, content:
 
 
 async def media_required(session: AsyncSession, task: Task) -> bool:
-    optional = await get_setting(session, "media_optional_categories") or []
-    return task.category not in optional
+    required = await get_setting(session, "media_required_categories") or []
+    return bool(task.category) and task.category in required
 
 
 async def submit(session: AsyncSession, actor: User, task_id: int, content: Content) -> Submission:
@@ -507,9 +507,9 @@ async def submit(session: AsyncSession, actor: User, task_id: int, content: Cont
     P.require(P.is_assignee(actor, task), "Отправить на проверку может ответственный исполнитель.")
     _require_status(task, *WORKING_STATUSES)
     if await media_required(session, task) and not any(a["kind"] in VISUAL_KINDS for a in content.attachments):
-        raise TaskError("Нужно приложить хотя бы одно фото или видео результата.")
+        raise TaskError("Для этой категории нужно приложить хотя бы одно фото или видео результата.")
     if content.empty:
-        raise TaskError("Добавьте материалы результата.")
+        raise TaskError("Опишите результат или приложите материалы.")
     now = utcnow()
     last = await session.scalar(select(func.max(Submission.version)).where(Submission.task_id == task.id)) or 0
     sub = Submission(task_id=task.id, version=last + 1, submitted_by_id=actor.id,
