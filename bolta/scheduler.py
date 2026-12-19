@@ -193,11 +193,14 @@ async def daily_report(session: AsyncSession, now: datetime | None = None) -> bo
         select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]),
                           User.digest_off.is_(False))
     )).all()
+    sent, empty = [], []
     for adm in admins:
         set_lang(adm.lang)  # сводка — на языке получателя
         c = await Q.admin_counters(session, adm)
         if not any(c.values()):
+            empty.append(adm.id)
             continue
+        sent.append(adm.id)
         overdue, _total = await Q.page(session, "overdue", adm, 0, 5)
         lines = [
             _("☀️ <b>Сводка на {0:%d.%m}</b>", loc),
@@ -220,6 +223,8 @@ async def daily_report(session: AsyncSession, now: datetime | None = None) -> bo
         with use_lang(adm):
             enqueue(session, adm, "\n".join(x for x in lines if x)[:4000])
     set_lang(None)
+    # для разбора «мне не пришла сводка»: кому ушла и кому нет (нет задач в его зоне)
+    log.info("daily report: sent to users %s, skipped (nothing to report) %s", sent, empty)
     return True
 
 
