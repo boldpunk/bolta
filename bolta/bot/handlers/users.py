@@ -113,6 +113,9 @@ async def show_user(target: Message | CallbackQuery, db: Database, me: User, use
             b.button(text=_("👤 Сделать сотрудником"), callback_data=UserCb(a="role", id=u.id, x="employee"))
         if u.role == Role.ADMIN:
             b.button(text=_("🔑 Права менеджера"), callback_data=UserCb(a="perms", id=u.id))
+    if P.is_owner(me) and u.status == UserStatus.ACTIVE and u.role in (Role.OWNER, Role.ADMIN):
+        b.button(text=_("🔔 Включить сводки") if u.digest_off else _("🔕 Отключить сводки"),
+                 callback_data=UserCb(a="digest", id=u.id))
     b.adjust(*rows, 1)
     if isinstance(target, CallbackQuery):
         await safe_edit(target, text, b.as_markup())
@@ -141,6 +144,16 @@ async def user_action(cb: CallbackQuery, callback_data: UserCb, state: FSMContex
         prompt += ":" if a == "ed_name" else _(" («-» — очистить):")
         await cb.answer()
         await ask_input(cb.message, state, "user_edit", prompt, K.cancel_kb(), uid=uid, field=a)
+        return
+    if a == "digest":
+        P.require(P.is_owner(me), _("Сводки настраивает только супер-админ."))
+        async with db.session() as s:
+            u = await s.get(User, uid)
+            P.require(u is not None, _("Сотрудник не найден."))
+            u.digest_off = not u.digest_off
+            off = u.digest_off
+        await cb.answer(_("Сводки отключены") if off else _("Сводки включены"))
+        await show_user(cb, db, me, uid)
         return
     if a in OWNER_ONLY:
         P.require(P.is_owner(me), _("Подтверждать доступ и выбирать роль может только супер-админ."))

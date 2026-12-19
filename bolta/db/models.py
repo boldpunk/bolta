@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -62,6 +63,8 @@ class User(Base):
     timezone: Mapped[str | None] = mapped_column(String(64))
     # Язык интерфейса: ru / uz; None — ещё не выбран (спросим при /start)
     lang: Mapped[str | None] = mapped_column(String(8))
+    # не присылать ежедневную и еженедельную сводку (решает супер-админ)
+    digest_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=_now)
     activated_at: Mapped[datetime | None]
     activated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

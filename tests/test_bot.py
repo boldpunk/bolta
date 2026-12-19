@@ -611,3 +611,20 @@ async def test_default_commands_are_guest_only():
     from bolta.bot.commands import guest_commands
 
     assert [c.command for c in guest_commands()] == ["start", "lang"]
+
+
+async def test_owner_toggles_digest_in_card(h: Harness):
+    owner = h.user(1000, "Шеф")
+    await h.send(owner, "/start")
+    await h.press(owner, LangCb(lang="ru", then="start"))
+    oid = await _uid(h, 1000)
+    await h.press(owner, UserCb(a="card", id=oid))
+    card = [c for c in h.session.calls if type(c).__name__ in ("EditMessageText", "SendMessage")][-1]
+    assert any(b.text == "🔕 Отключить сводки" for row in card.reply_markup.inline_keyboard for b in row)
+    await h.press(owner, UserCb(a="digest", id=oid))
+    assert h.alerts()[-1] == "Сводки отключены" and "🔕 Сводки отключены" in h.last_text(1000)
+    async with h.db.session() as s:
+        assert (await s.get(User, oid)).digest_off is True
+    await h.press(owner, UserCb(a="digest", id=oid))
+    async with h.db.session() as s:
+        assert (await s.get(User, oid)).digest_off is False

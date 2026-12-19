@@ -689,4 +689,10 @@ UZ: dict[str, str] = {
     '⏳ Доступ ещё не подтверждён супер-админом. Нажмите /start, если ещё не отправляли заявку.': "⏳ Kirish hali super-admin tomonidan tasdiqlanmagan. Agar ariza yubormagan bo'lsangiz, /start ni bosing.",
     '👋 <b>Bolta</b> — бот для постановки и контроля задач в команде.\n\nРуководитель ставит задачу текстом или голосом, исполнитель принимает её, выбирает срок и отчитывается, а бот напоминает о сроках.\n\n⏳ Ваша заявка на доступ отправлена супер-админу. Когда он её подтвердит, придёт уведомление и откроется меню.\nВаш Telegram ID: <code>{0}</code>': "👋 <b>Bolta</b> — jamoada vazifalarni qo'yish va nazorat qilish uchun bot.\n\nRahbar vazifani matn yoki ovoz bilan beradi, ijrochi uni qabul qilib, muddat tanlaydi va hisobot beradi, bot esa muddatlarni eslatib turadi.\n\n⏳ Kirish uchun arizangiz super-adminga yuborildi. U tasdiqlagach, xabar keladi va menyu ochiladi.\nTelegram ID raqamingiz: <code>{0}</code>",
     '⏳ Доступ ещё не подтверждён. Когда супер-админ одобрит заявку, придёт уведомление. Если вы ещё не отправляли заявку — нажмите /start.': "⏳ Kirish hali tasdiqlanmagan. Super-admin arizani ma'qullagach, xabar keladi. Agar ariza yubormagan bo'lsangiz — /start ni bosing.",
+    '🔔 Включить сводки': '🔔 Hisobotlarni yoqish',
+    '🔕 Отключить сводки': "🔕 Hisobotlarni o'chirish",
+    'Сводки настраивает только супер-админ.': 'Hisobotlarni faqat super-admin sozlaydi.',
+    'Сводки отключены': "Hisobotlar o'chirildi",
+    'Сводки включены': 'Hisobotlar yoqildi',
+    "🔕 Сводки отключены": "🔕 Hisobotlar o'chirilgan",
 }

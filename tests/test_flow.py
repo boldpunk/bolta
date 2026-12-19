@@ -365,3 +365,25 @@ async def test_roles_manager_assigns_only_employees(db, people):
     with pytest.raises(AccessDenied):
         async with db.session() as s:
             await U.set_role(s, admin, await s.get(User, aziz.id), Role.ADMIN)
+
+
+async def test_digest_off_skips_daily_and_weekly(db, people):
+    """Супер-админ может отключить сводки конкретному человеку — ни ежедневная, ни недельная не приходят."""
+    from bolta.scheduler import daily_report, weekly_report
+    from bolta.services.settings import set_setting
+
+    owner, admin = people["owner"], people["admin"]
+    await make_task(db, owner, people["aziz"])  # есть активная задача — сводка не пустая
+    await make_task(db, admin, people["aziz"])
+    async with db.session() as s:
+        (await s.get(User, owner.id)).digest_off = True
+        await set_setting(s, "daily_report_time", "09:00")
+    tz = ZoneInfo("Asia/Tashkent")
+    monday = datetime(2026, 12, 21, 9, 30, tzinfo=tz).astimezone(UTC_)
+    async with db.session() as s:
+        assert await daily_report(s, monday) is True
+    async with db.session() as s:
+        assert await weekly_report(s, monday) is True
+    owner_notes = [n.text for n in await notifications_for(db, owner)]
+    assert not any("Недельный отчёт" in t or "Сводка" in t for t in owner_notes)
+    assert any("Сводка" in n.text for n in await notifications_for(db, admin))  # остальным — как раньше

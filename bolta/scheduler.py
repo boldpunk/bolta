@@ -190,7 +190,8 @@ async def daily_report(session: AsyncSession, now: datetime | None = None) -> bo
         return False
     await set_setting(session, "daily_report_last", loc.date().isoformat())
     admins = (await session.scalars(
-        select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]))
+        select(User).where(User.status == UserStatus.ACTIVE, User.role.in_([Role.OWNER, Role.ADMIN]),
+                          User.digest_off.is_(False))
     )).all()
     for adm in admins:
         set_lang(adm.lang)  # сводка — на языке получателя
@@ -261,7 +262,7 @@ async def weekly_report(session: AsyncSession, now: datetime | None = None) -> b
     await set_setting(session, "weekly_report_last", loc.date().isoformat())
     since = now - timedelta(days=7)
     admins = (await session.scalars(
-        select(User).where(User.status == UserStatus.ACTIVE, User.role == Role.OWNER)
+        select(User).where(User.status == UserStatus.ACTIVE, User.role == Role.OWNER, User.digest_off.is_(False))
     )).all()
     for adm in admins:
         set_lang(adm.lang)  # сводка — на языке получателя

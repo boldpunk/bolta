@@ -137,6 +137,8 @@ def user_card(user: User, tz: ZoneInfo, stats_line: str | None = None) -> str:
     if user.department:
         lines.append(_("Отдел: {0}", h(user.department)))
     lines.append(f"Telegram ID: <code>{user.tg_id}</code>")
+    if user.digest_off:
+        lines.append(_("🔕 Сводки отключены"))
     tg = " ".join(x for x in [h(user.tg_name), f"@{h(user.tg_username)}" if user.tg_username else ""] if x)
     if tg:
         lines.append(f"Telegram: {tg}")
